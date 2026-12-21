@@ -9,17 +9,9 @@ struct MirroringView: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ScreenHeader(
-                title: "Mirroring",
-                subtitle: "Session status and permissions for this Mac."
-            )
+        PageLayout(subtitle: "Session status and permissions for this Mac.") {
             content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.horizontal, Tokens.screenPadding)
-        .padding(.vertical, Tokens.screenPadding)
-        .background(palette.background)
     }
 
     @ViewBuilder
@@ -87,7 +79,7 @@ struct MirroringView: View {
     }
 
     private func sharingStatus(session: MirroringSession) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(spacing: 16) {
             SurfaceCard {
                 VStack(alignment: .leading, spacing: 12) {
                     StatusBadgeView(label: "Sharing", tone: .success)

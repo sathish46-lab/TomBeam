@@ -1,4 +1,16 @@
+import AppKit
 import SwiftUI
+
+enum PrivacySettings {
+    static func openScreenRecording() {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        ) else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+}
 
 enum Appearance: String, CaseIterable, Identifiable {
     case system
@@ -30,7 +42,7 @@ enum Appearance: String, CaseIterable, Identifiable {
     }
 }
 
-enum SidebarItem: String, CaseIterable, Identifiable {
+enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case devices
     case pair
     case mirroring

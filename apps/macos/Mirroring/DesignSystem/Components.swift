@@ -6,6 +6,58 @@ enum StatusTone {
     case neutral
 }
 
+/// Shared page container: 24 pt padding, 640 pt maximum content width, centered.
+/// Content sits inside a ScrollView so no page can raise the window's minimum height.
+struct PageLayout<Content: View>: View {
+    let subtitle: String?
+    let centersContent: Bool
+    private let content: Content
+    @Environment(\.palette) private var palette
+
+    init(
+        subtitle: String? = nil,
+        centersContent: Bool = true,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.subtitle = subtitle
+        self.centersContent = centersContent
+        self.content = content()
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.mirroringBody)
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    content
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: contentMinHeight(for: proxy.size.height),
+                            alignment: centersContent ? .center : .top
+                        )
+                }
+                .frame(maxWidth: 640, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(Tokens.screenPadding)
+            }
+            .background(palette.background)
+        }
+        .background(palette.background)
+    }
+
+    private func contentMinHeight(for height: CGFloat) -> CGFloat {
+        guard centersContent else { return 0 }
+        let available = height - Tokens.screenPadding * 2
+        let subtitleBlock: CGFloat = subtitle == nil ? 0 : 48
+        return max(0, available - subtitleBlock)
+    }
+}
+
 struct StateMessageView: View {
     let systemImage: String
     let title: String
@@ -21,9 +73,9 @@ struct StateMessageView: View {
             ZStack {
                 Circle()
                     .fill(palette.surfaceRaised)
-                    .frame(width: 64, height: 64)
+                    .frame(width: 96, height: 96)
                 Image(systemName: systemImage)
-                    .font(.system(size: 25, weight: .medium))
+                    .font(.system(size: 48, weight: .regular))
                     .foregroundStyle(iconColor ?? palette.accent)
                     .accessibilityHidden(true)
             }
@@ -31,7 +83,7 @@ struct StateMessageView: View {
                 .font(.mirroringTitle)
                 .foregroundStyle(palette.text)
                 .multilineTextAlignment(.center)
-                .padding(.top, 16)
+                .padding(.top, 20)
             Text(message)
                 .font(.mirroringBody)
                 .foregroundStyle(palette.textSecondary)
@@ -71,7 +123,7 @@ struct LoadingStateView: View {
                 .font(.mirroringTitle)
                 .foregroundStyle(palette.text)
                 .multilineTextAlignment(.center)
-                .padding(.top, 16)
+                .padding(.top, 20)
             Text(message)
                 .font(.mirroringBody)
                 .foregroundStyle(palette.textSecondary)
@@ -131,25 +183,6 @@ struct SurfaceCard<Content: View>: View {
     }
 }
 
-struct ScreenHeader: View {
-    let title: String
-    let subtitle: String?
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.mirroringTitle)
-                .foregroundStyle(palette.text)
-            if let subtitle {
-                Text(subtitle)
-                    .font(.mirroringBody)
-                    .foregroundStyle(palette.textSecondary)
-            }
-        }
-    }
-}
-
 struct DeviceCardView: View {
     let name: String
     let meta: String
@@ -160,33 +193,36 @@ struct DeviceCardView: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(palette.surfaceRaised)
-                        .frame(width: 44, height: 44)
-                    Image(systemName: "iphone")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(palette.accent)
-                        .accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name)
-                        .font(.mirroringHeadline)
-                        .foregroundStyle(palette.text)
-                    Text(meta)
-                        .font(.mirroringCaption)
-                        .foregroundStyle(palette.textSecondary)
-                }
-                Spacer(minLength: 0)
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(palette.surfaceRaised)
+                    .frame(width: 44, height: 44)
+                Image(systemName: "iphone")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
             }
-            StatusBadgeView(label: statusLabel, tone: statusTone)
-                .padding(.top, 12)
-            SecondaryButton(title: actionTitle, action: action)
-                .padding(.top, 16)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(name)
+                    .font(.mirroringHeadline)
+                    .foregroundStyle(palette.text)
+                    .lineLimit(1)
+                Text(meta)
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
+                StatusBadgeView(label: statusLabel, tone: statusTone)
+                    .padding(.top, 2)
+            }
+            Spacer(minLength: 8)
+            SecondaryButton(
+                title: actionTitle,
+                expandsHorizontally: false,
+                action: action
+            )
         }
         .padding(Tokens.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             palette.surface,
             in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
@@ -232,6 +268,8 @@ struct VideoSurfaceView: View {
     let aspectRatio: CGFloat
     var label: String? = nil
     var stats: DebugStats? = nil
+    var cornerRadius: CGFloat = Tokens.radius
+    var showsBorder: Bool = true
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -252,10 +290,12 @@ struct VideoSurfaceView: View {
                         .padding(12)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
-                    .strokeBorder(palette.outline, lineWidth: 1)
-            )
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                if showsBorder {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(palette.outline, lineWidth: 1)
+                }
+            }
     }
 }

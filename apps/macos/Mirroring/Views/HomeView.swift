@@ -8,17 +8,21 @@ struct HomeView: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ScreenHeader(
-                title: "Devices",
-                subtitle: "Paired phones on this network."
-            )
+        PageLayout(
+            subtitle: "Paired phones on this network.",
+            centersContent: centersContent
+        ) {
             content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.horizontal, Tokens.screenPadding)
-        .padding(.vertical, Tokens.screenPadding)
-        .background(palette.background)
+    }
+
+    private var centersContent: Bool {
+        switch state {
+        case .connected(let devices):
+            return devices.isEmpty
+        case .empty, .loading, .error:
+            return true
+        }
     }
 
     @ViewBuilder
@@ -62,26 +66,19 @@ struct HomeView: View {
                 primaryAction: onPair
             )
         } else {
-            ScrollView {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 250), spacing: 16)],
-                    alignment: .leading,
-                    spacing: 16
-                ) {
-                    ForEach(devices) { device in
-                        DeviceCardView(
-                            name: device.name,
-                            meta: "Android phone",
-                            statusLabel: statusLabel(for: device.status),
-                            statusTone: device.status == .offline ? .neutral : .success,
-                            actionTitle: "Open mirroring window",
-                            action: onOpenMirroringWindow
-                        )
-                    }
+            LazyVStack(spacing: 12) {
+                ForEach(devices) { device in
+                    DeviceCardView(
+                        name: device.name,
+                        meta: "Android phone",
+                        statusLabel: statusLabel(for: device.status),
+                        statusTone: device.status == .offline ? .neutral : .success,
+                        actionTitle: "Open window",
+                        action: onOpenMirroringWindow
+                    )
                 }
-                .padding(.top, 20)
-                .padding(.bottom, 8)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

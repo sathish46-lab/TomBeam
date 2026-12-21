@@ -1,3 +1,6 @@
+import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 struct PairView: View {
@@ -8,13 +11,9 @@ struct PairView: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        VStack {
+        PageLayout {
             content
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, Tokens.screenPadding)
-        .padding(.vertical, Tokens.screenPadding)
-        .background(palette.background)
     }
 
     @ViewBuilder
@@ -34,6 +33,8 @@ struct PairView: View {
                 title: "Creating a secure pairing code…",
                 message: "Preparing this Mac's certificate and a one-time token."
             )
+        case .active(let code):
+            PairingCodeCard(code: code, onNewCode: onGenerate)
         case .error(.creationFailed):
             StateMessageView(
                 systemImage: "exclamationmark.triangle",
@@ -65,6 +66,70 @@ struct PairView: View {
     }
 }
 
+private struct PairingCodeCard: View {
+    let code: PairingCode
+    let onNewCode: () -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        SurfaceCard {
+            VStack(spacing: 16) {
+                QRCodeView(payload: code.payload)
+                    .frame(width: 240, height: 240)
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let remaining = max(0, Int(ceil(code.expiresAt.timeIntervalSince(context.date))))
+                    Text(remaining > 0 ? "Expires in \(remaining) s" : "Code expired")
+                        .font(.mirroringCaption.monospacedDigit())
+                        .foregroundStyle(remaining > 0 ? palette.textSecondary : palette.errorText)
+                }
+                PrimaryButton(title: "New code", action: onNewCode)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: 360)
+    }
+}
+
+private struct QRCodeView: View {
+    let payload: String
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
+                .fill(Color.white)
+            if let image = qrImage(from: payload) {
+                Image(nsImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(16)
+            } else {
+                Image(systemName: "qrcode")
+                    .font(.system(size: 48))
+                    .foregroundStyle(Color(hex: 0x0B0D12))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
+                .strokeBorder(Color(hex: 0xDCE2ED), lineWidth: 1)
+        )
+        .accessibilityLabel("Pairing QR code")
+    }
+
+    private func qrImage(from payload: String) -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(payload.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        let rep = NSCIImageRep(ciImage: scaled)
+        let image = NSImage(size: rep.size)
+        image.addRepresentation(rep)
+        return image
+    }
+}
+
 #Preview("Pair · Empty · Dark") {
     PreviewHost {
         PairView(state: .empty, onGenerate: {}, onRetry: {}, onDone: {})
@@ -74,6 +139,22 @@ struct PairView: View {
 #Preview("Pair · Loading · Dark") {
     PreviewHost {
         PairView(state: .loading, onGenerate: {}, onRetry: {}, onDone: {})
+    }
+}
+
+#Preview("Pair · Active code · Dark") {
+    PreviewHost {
+        PairView(
+            state: .active(
+                PairingCode(
+                    payload: "mirroring://preview?token=example-preview-token",
+                    expiresAt: Date().addingTimeInterval(60)
+                )
+            ),
+            onGenerate: {},
+            onRetry: {},
+            onDone: {}
+        )
     }
 }
 

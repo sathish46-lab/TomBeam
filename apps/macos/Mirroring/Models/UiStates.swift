@@ -25,9 +25,15 @@ enum MacPairErrorKind {
     case locked
 }
 
+struct PairingCode: Equatable {
+    let payload: String
+    let expiresAt: Date
+}
+
 enum MacPairUiState {
     case empty
     case loading
+    case active(PairingCode)
     case error(MacPairErrorKind)
     case connected
 }

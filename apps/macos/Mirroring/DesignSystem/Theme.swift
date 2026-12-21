@@ -11,6 +11,7 @@ extension Font {
 
 struct PrimaryButton: View {
     let title: String
+    var expandsHorizontally: Bool = true
     let action: () -> Void
     @Environment(\.palette) private var palette
 
@@ -19,8 +20,11 @@ struct PrimaryButton: View {
             Text(title)
                 .font(.mirroringLabel)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: Tokens.buttonMinHeight)
-                .padding(.horizontal, 24)
+                .frame(
+                    maxWidth: expandsHorizontally ? .infinity : nil,
+                    minHeight: Tokens.buttonMinHeight
+                )
+                .padding(.horizontal, expandsHorizontally ? 24 : 16)
         }
         .buttonStyle(MirroringPrimaryButtonStyle(palette: palette))
     }
@@ -42,6 +46,7 @@ private struct MirroringPrimaryButtonStyle: ButtonStyle {
 
 struct SecondaryButton: View {
     let title: String
+    var expandsHorizontally: Bool = true
     let action: () -> Void
     @Environment(\.palette) private var palette
 
@@ -50,8 +55,11 @@ struct SecondaryButton: View {
             Text(title)
                 .font(.mirroringLabel)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: Tokens.touchTarget)
-                .padding(.horizontal, 24)
+                .frame(
+                    maxWidth: expandsHorizontally ? .infinity : nil,
+                    minHeight: Tokens.touchTarget
+                )
+                .padding(.horizontal, expandsHorizontally ? 24 : 12)
         }
         .buttonStyle(MirroringSecondaryButtonStyle(palette: palette))
     }

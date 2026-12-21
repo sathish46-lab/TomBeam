@@ -1,17 +1,49 @@
+import AppKit
 import SwiftUI
 
 struct MirroringWindowView: View {
     let state: MirroringWindowUiState
     let onRetry: () -> Void
+    var onStop: () -> Void = {}
+    @State private var controlsVisible = false
+    @State private var showStats = false
     @Environment(\.palette) private var palette
 
     var body: some View {
-        VStack {
+        ZStack {
+            background
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(16)
-        .background(palette.background)
+        .background(background)
+        .overlay(alignment: .bottom) {
+            if controlsVisible, isConnected {
+                controls
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.15)) {
+                controlsVisible = hovering
+            }
+        }
+        .background(WindowAspectRatioLock(aspectRatio: videoAspectRatio))
+    }
+
+    private var isConnected: Bool {
+        if case .connected = state { return true }
+        return false
+    }
+
+    private var videoAspectRatio: CGFloat? {
+        if case .connected(_, let aspectRatio, _) = state {
+            return aspectRatio
+        }
+        return nil
+    }
+
+    private var background: Color {
+        isConnected ? .black : palette.background
     }
 
     @ViewBuilder
@@ -23,11 +55,13 @@ struct MirroringWindowView: View {
                 title: "No phone is mirroring",
                 message: "When your Android phone starts sharing its screen, the video appears here at the phone's aspect ratio."
             )
+            .padding(Tokens.screenPadding)
         case .loading(let peerName):
             LoadingStateView(
                 title: "Connecting to \(peerName)…",
                 message: "Setting up a secure connection on your local network."
             )
+            .padding(Tokens.screenPadding)
         case .error(let message):
             StateMessageView(
                 systemImage: "exclamationmark.triangle",
@@ -37,13 +71,104 @@ struct MirroringWindowView: View {
                 primaryTitle: "Try again",
                 primaryAction: onRetry
             )
+            .padding(Tokens.screenPadding)
         case .connected(let peerName, let aspectRatio, let stats):
             VideoSurfaceView(
                 aspectRatio: aspectRatio,
-                label: "From \(peerName)",
-                stats: stats
+                stats: showStats ? stats : nil,
+                cornerRadius: 0,
+                showsBorder: false
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel("Video from \(peerName)")
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 6) {
+            controlButton(title: "Stop", systemImage: "stop.fill") {
+                onStop()
+            }
+            controlButton(title: "Fit", systemImage: "arrow.up.left.and.arrow.down.right") {
+                fitWindow()
+            }
+            controlButton(title: showStats ? "Hide stats" : "Stats", systemImage: "chart.bar.fill") {
+                showStats.toggle()
+            }
+        }
+        .padding(6)
+        .background(
+            Color(hex: 0x0B0D12).opacity(0.82),
+            in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
+        )
+        .padding(16)
+    }
+
+    private func controlButton(
+        title: String,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.mirroringCaption.weight(.medium))
+                .foregroundStyle(Color(hex: 0xE8EBF2))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func fitWindow() {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+              let aspectRatio = videoAspectRatio,
+              aspectRatio > 0
+        else { return }
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSScreen.main?.visibleFrame
+        guard let visible else { return }
+        let maxHeight = min(760, visible.height - 80)
+        let height = max(240, maxHeight)
+        let width = min(visible.width - 80, height * aspectRatio)
+        window.setContentSize(NSSize(width: width, height: width / aspectRatio))
+        window.center()
+    }
+}
+
+/// Keeps the video window at the stream's aspect ratio without changing its minimum size.
+private struct WindowAspectRatioLock: NSViewRepresentable {
+    let aspectRatio: CGFloat?
+
+    func makeNSView(context: Context) -> NSView {
+        let view = AspectView()
+        view.aspectRatio = aspectRatio
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard let view = nsView as? AspectView else { return }
+        view.aspectRatio = aspectRatio
+        view.apply()
+    }
+
+    final class AspectView: NSView {
+        var aspectRatio: CGFloat?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+            DispatchQueue.main.async { [weak self] in
+                self?.apply()
+            }
+        }
+
+        func apply() {
+            guard let window else { return }
+            if let aspectRatio, aspectRatio > 0 {
+                window.contentAspectRatio = NSSize(width: aspectRatio, height: 1)
+            } else {
+                window.contentAspectRatio = .zero
+            }
         }
     }
 }

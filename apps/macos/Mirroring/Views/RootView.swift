@@ -13,14 +13,20 @@ struct RootView: View {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.background)
+                .navigationTitle(currentPage.title)
         }
         .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 720, minHeight: 480)
         .background(palette.background)
+    }
+
+    private var currentPage: SidebarItem {
+        selection ?? .devices
     }
 
     @ViewBuilder
     private var detail: some View {
-        switch selection ?? .devices {
+        switch currentPage {
         case .devices:
             HomeView(
                 state: .empty,
@@ -53,11 +59,6 @@ struct RootView: View {
     }
 
     private func openScreenRecordingSettings() {
-        guard let url = URL(
-            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-        ) else {
-            return
-        }
-        NSWorkspace.shared.open(url)
+        PrivacySettings.openScreenRecording()
     }
 }

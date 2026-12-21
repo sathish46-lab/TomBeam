@@ -1,7 +1,9 @@
+import AppKit
 import SwiftUI
 
 struct SettingsView: View {
     @AppStorage("appearance") private var appearanceRaw = Appearance.system.rawValue
+    @State private var screenRecordingAllowed = CGPreflightScreenCaptureAccess()
     @Environment(\.palette) private var palette
 
     private var appVersion: String {
@@ -13,71 +15,64 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Appearance")
-                        .font(.mirroringHeadline)
-                        .foregroundStyle(palette.text)
-                    AppearancePicker(selection: $appearanceRaw)
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("About")
-                        .font(.mirroringHeadline)
-                        .foregroundStyle(palette.text)
-                    SurfaceCard {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Mirroring")
-                                .font(.mirroringHeadline)
-                                .foregroundStyle(palette.text)
-                            Text("Version \(appVersion) (\(appBuild))")
-                                .font(.mirroringBody)
-                                .foregroundStyle(palette.textSecondary)
-                            Text("LAN only. No accounts, no cloud, no internet relay.")
-                                .font(.mirroringBody)
-                                .foregroundStyle(palette.textSecondary)
-                        }
+        Form {
+            Section("Appearance") {
+                Picker("Theme", selection: $appearanceRaw) {
+                    ForEach(Appearance.allCases) { option in
+                        Text(option.title).tag(option.rawValue)
                     }
                 }
+                .pickerStyle(.segmented)
             }
-            .padding(Tokens.screenPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(palette.background)
-    }
-}
 
-private struct AppearancePicker: View {
-    @Binding var selection: String
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Appearance.allCases) { option in
-                let selected = selection == option.rawValue
-                Button {
-                    selection = option.rawValue
-                } label: {
-                    Text(option.title)
-                        .font(.mirroringLabel)
-                        .foregroundStyle(selected ? palette.onAccent : palette.text)
-                        .frame(maxWidth: .infinity, minHeight: Tokens.touchTarget)
-                        .contentShape(Rectangle())
+            Section("Permissions") {
+                HStack(spacing: 12) {
+                    Label(
+                        screenRecordingAllowed ? "Allowed" : "Off",
+                        systemImage: screenRecordingAllowed ? "checkmark.circle.fill" : "xmark.circle"
+                    )
+                    .foregroundStyle(screenRecordingAllowed ? palette.successText : palette.errorText)
+                    Spacer(minLength: 8)
+                    Button("Open Settings") {
+                        PrivacySettings.openScreenRecording()
+                    }
                 }
-                .buttonStyle(.plain)
-                .background(selected ? palette.accent : Color.clear)
-                .accessibilityAddTraits(selected ? [.isSelected] : [])
+                LabeledContent("Local Network") {
+                    Text("Asked when discovery starts")
+                        .foregroundStyle(palette.textSecondary)
+                }
+                Text("macOS asks for Screen Recording access when sharing starts, and Local Network access the first time Mirroring looks for a phone.")
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
+            }
+
+            Section("Paired devices") {
+                LabeledContent("Paired phones") {
+                    Text("None")
+                        .foregroundStyle(palette.textSecondary)
+                }
+                Text("Phones you pair with a QR code will appear here.")
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
+            }
+
+            Section("About") {
+                LabeledContent("Version", value: "\(appVersion) (\(appBuild))")
+                Text("LAN only. No accounts, no cloud, no internet relay.")
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
             }
         }
-        .background(
-            palette.surface,
-            in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
-                .strokeBorder(palette.outline, lineWidth: 1)
-        )
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .tint(palette.accent)
+        .frame(maxWidth: 640, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(Tokens.screenPadding)
+        .background(palette.background)
+        .onAppear {
+            screenRecordingAllowed = CGPreflightScreenCaptureAccess()
+        }
     }
 }
 
