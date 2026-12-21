@@ -65,6 +65,15 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
         }
     }
 
+    /// Called by the TLS server when a session message arrives from a paired client.
+    func server(_ server: TLSServer,
+                didReceiveSessionMessage text: String,
+                from deviceId: String) {
+        // Forward session messages to the WebRTC session handler.
+        // In Phase 2, this handles session_offer, ice_candidate, etc.
+        MirroringSessionHandler.handleSessionMessage(text, from: deviceId)
+    }
+
     func generateCode() {
         uiState = .loading
         let token = store.generateToken()

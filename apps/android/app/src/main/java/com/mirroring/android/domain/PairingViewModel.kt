@@ -84,6 +84,14 @@ class PairingViewModel private constructor(private val context: Context) : ViewM
         _uiState.value = PairUiState.Empty
     }
 
+    fun getPairedDevice(deviceId: String): PairedDevice? = store.pairedDevicesSnapshot[deviceId]
+
+    fun getKeyManagers(): Array<javax.net.ssl.KeyManager> = CertificateStore.keyManagers()
+
+    fun getMyDeviceId(): String = CertificateStore.ensureKeyPair(context)
+
+    fun getMyDeviceName(): String = Build.MODEL
+
     fun done() {
         _uiState.value = PairUiState.Empty
     }

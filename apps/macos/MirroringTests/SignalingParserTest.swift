@@ -12,7 +12,7 @@ final class SignalingParserTest: XCTestCase {
             XCTAssertEqual(req.deviceId, "phone-1")
             XCTAssertEqual(req.token, "abc123")
             XCTAssertEqual(req.deviceCertFingerprint, "deadbeef")
-        case .pairResult:
+        case .pairResult, .sessionOffer, .sessionAnswer, .iceCandidate, .sessionStarted, .sessionStopped, .connectionFailed:
             XCTFail("Expected pair_request")
         }
     }
@@ -27,7 +27,7 @@ final class SignalingParserTest: XCTestCase {
             XCTAssertTrue(res.success)
             XCTAssertEqual(res.macName, "My Mac")
             XCTAssertNil(res.reason)
-        case .pairRequest:
+        case .pairRequest, .sessionOffer, .sessionAnswer, .iceCandidate, .sessionStarted, .sessionStopped, .connectionFailed:
             XCTFail("Expected pair_result")
         }
     }
@@ -42,7 +42,7 @@ final class SignalingParserTest: XCTestCase {
             XCTAssertFalse(res.success)
             XCTAssertEqual(res.reason, "invalid_token")
             XCTAssertNil(res.macName)
-        case .pairRequest:
+        case .pairRequest, .sessionOffer, .sessionAnswer, .iceCandidate, .sessionStarted, .sessionStopped, .connectionFailed:
             XCTFail("Expected pair_result")
         }
     }
@@ -67,7 +67,7 @@ final class SignalingParserTest: XCTestCase {
 
     func testUnknownType() {
         let json = """
-        {"type":"session_offer","version":1,"device_id":"phone-1","session_id":"s1","direction":"android_to_mac","sdp":"v=0"}
+        {"type":"bogus_message","version":1,"device_id":"phone-1","session_id":"s1","direction":"android_to_mac","sdp":"v=0"}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { error in
             XCTAssertEqual(error as? SignalingError, .unknownType)

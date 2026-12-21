@@ -149,4 +149,10 @@ private final class TestServerDelegate: TLSServer.Delegate {
                 complete: @escaping (Bool, String?) -> Void) {
         complete(false, "test")
     }
+
+    func server(_ server: TLSServer,
+                didReceiveSessionMessage text: String,
+                from deviceId: String) {
+        // No-op for tests
+    }
 }

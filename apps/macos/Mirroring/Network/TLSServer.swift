@@ -11,6 +11,9 @@ final class TLSServer {
         func server(_ server: TLSServer,
                     didReceivePairRequest payload: PairRequestPayload,
                     complete: @escaping (Bool, String?) -> Void)
+        func server(_ server: TLSServer,
+                    didReceiveSessionMessage text: String,
+                    from deviceId: String)
     }
 
     struct PairRequestPayload {
@@ -20,6 +23,11 @@ final class TLSServer {
         let token: String
         /// Taken from the TLS handshake, never from JSON.
         let deviceCertFingerprint: String
+    }
+
+    struct SessionMessagePayload {
+        let deviceId: String
+        let text: String
     }
 
     weak var delegate: Delegate?
@@ -161,16 +169,27 @@ final class TLSServer {
                   let message = try? SignalingParser.parse(text) else {
                 return connection.cancel()
             }
-            // Phase 1: the only message a phone may send is pair_request.
-            guard case .pairRequest(let request) = message, self.pairingActive else {
+            switch message {
+            case .pairRequest(let request):
+                // Pairing only allowed while a pairing code is active.
+                guard self.pairingActive else {
+                    return connection.cancel()
+                }
+                self.handle(PairRequestPayload(deviceId: request.deviceId,
+                                               deviceName: request.deviceName,
+                                               platform: request.platform,
+                                               token: request.token,
+                                               deviceCertFingerprint: fingerprint),
+                            on: connection)
+            case .sessionOffer, .sessionAnswer, .iceCandidate, .sessionStarted, .sessionStopped, .connectionFailed:
+                // Session messages only from paired clients.
+                guard self.paired.contains(fingerprint) else {
+                    return connection.cancel()
+                }
+                self.delegate?.server(self, didReceiveSessionMessage: text, from: fingerprint)
+            default:
                 return connection.cancel()
             }
-            self.handle(PairRequestPayload(deviceId: request.deviceId,
-                                           deviceName: request.deviceName,
-                                           platform: request.platform,
-                                           token: request.token,
-                                           deviceCertFingerprint: fingerprint),
-                        on: connection)
             self.receive(on: connection, fingerprint: fingerprint)
         }
     }

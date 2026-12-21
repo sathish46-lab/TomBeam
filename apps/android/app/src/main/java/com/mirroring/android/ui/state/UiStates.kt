@@ -34,6 +34,15 @@ data class DebugStats(
     val rttMs: Int,
 )
 
+data class PairedShareInfo(
+    val host: String,
+    val port: Int,
+    val macDeviceId: String,
+    val deviceId: String,
+    val deviceName: String,
+    val fingerprint: String,
+)
+
 sealed interface MirroringUiState {
     data class Empty(val mode: MirroringMode) : MirroringUiState
     data class Loading(val mode: MirroringMode, val peerName: String) : MirroringUiState

@@ -69,6 +69,7 @@
     <string name="mirroring_sharing_body">Your screen is visible on this Mac. A notification with Stop stays visible while you share.</string>
     <string name="mirroring_privacy_note">Only video is shared. Touch, audio, clipboard and files stay on your phone.</string>
     <string name="mirroring_stop_sharing">Stop sharing</string>
+    <string name="mirroring_start_sharing">Start sharing</string>
 
     <!-- Mirroring: Mac to Android (phone shows video) -->
     <string name="mirroring_viewing_empty_title">Not mirroring</string>
@@ -101,4 +102,11 @@
     <string name="settings_paired_devices_none">None</string>
     <string name="settings_paired_devices_subtitle">Macs you pair with a QR code will appear here.</string>
     <string name="settings_forget">Forget</string>
+
+    <!-- Sharing notification -->
+    <string name="channel_name_sharing">Screen sharing</string>
+    <string name="channel_description_sharing">Persistent notification while sharing your screen.</string>
+    <string name="notification_sharing_title">Sharing your screen</string>
+    <string name="notification_sharing_text">Tap to stop sharing</string>
+    <string name="notification_stop_action">Stop</string>
 </resources>

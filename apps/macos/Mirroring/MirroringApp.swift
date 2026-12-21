@@ -1,6 +1,15 @@
 import SwiftUI
 import os
 
+/// Handles incoming session messages from paired Android clients.
+/// In Phase 2, this routes to the WebRTC receive pipeline.
+enum MirroringSessionHandler {
+    static func handleSessionMessage(_ text: String, from deviceId: String) {
+        let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringApp")
+        os_log("MirroringApp: session message from %{public}s: %{public}@", log: log, type: .info, deviceId, text)
+    }
+}
+
 struct MainWindowView: View {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringApp")
     @StateObject private var pairingViewModel = PairingViewModel()

@@ -8,6 +8,8 @@ import java.net.Socket
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -42,6 +44,9 @@ class PinnedTlsClient private constructor(
     private var socket: SSLSocket? = null
     private var input: InputStream? = null
     private var output: OutputStream? = null
+    private var receiveCallback: ((String) -> Unit)? = null
+    private var receiveExecutor: ExecutorService? = null
+    private var receiveRunning = false
 
     fun connect(host: String, port: Int) {
         val context = SSLContext.getInstance("TLS")
@@ -117,6 +122,29 @@ class PinnedTlsClient private constructor(
             ByteArray(length) { i -> (payload[i].toInt() xor (maskKey!![i % 4].toInt())).toByte() }
         } else payload
         return String(unmasked, java.nio.charset.StandardCharsets.UTF_8)
+    }
+
+    fun setReceiveCallback(callback: (String) -> Unit) {
+        receiveCallback = callback
+    }
+
+    fun startReceiving() {
+        if (receiveRunning) return
+        receiveRunning = true
+        receiveExecutor = Executors.newSingleThreadExecutor()
+        receiveExecutor!!.submit {
+            while (receiveRunning) {
+                val text = receiveText() ?: break
+                receiveCallback?.invoke(text)
+            }
+            receiveRunning = false
+        }
+    }
+
+    fun stopReceiving() {
+        receiveRunning = false
+        receiveExecutor?.shutdownNow()
+        receiveExecutor = null
     }
 
     fun close() {

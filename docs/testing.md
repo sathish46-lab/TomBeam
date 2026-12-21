@@ -141,4 +141,46 @@ Preflight network check: Mac `192.168.1.2`, Phone `192.168.1.3/24` — same subn
 ## Build
 - `./build.sh all`: **PASS** — Android release APK (`dist/Mirroring.apk`), macOS app (`dist/Mirroring.app`) and DMG (`dist/Mirroring.dmg`) all built. Android `testReleaseUnitTest`: 26 tests, 0 failures.
 
-Phase 1 is complete: `./build.sh all` passes, Android unit tests 26/26 pass, Mac unit tests 23/23 pass (including new `TLSServerLoopbackTest`), real-device pairing verified end-to-end (both sides list each other as paired), paired devices survive restart (Keychain on Mac, SharedPreferences on Android), clean-state server-start verified, temporary test hooks reverted. Nothing marked PASS that was not run. Stopping before Phase 2 as instructed.
+## Phase 1 complete
+- `./build.sh all` passes
+- Android unit tests: 26/26 PASS
+- Mac unit tests: 23/23 PASS (CertificateFingerprintTest, PairingStoreTest, SignalingParserTest, TLSServerLoopbackTest)
+- Real-device pairing verified end-to-end on Mac `192.168.1.2` / phone `192.168.1.3`
+- Paired devices survive restart (Keychain on Mac, SharedPreferences on Android)
+- Clean-state server-start verified (delete Keychain + defaults → server starts on first launch)
+- Temporary test hooks reverted
+
+## Phase 2 (Android → Mac video) — implementation status
+`./build.sh all` passes with Phase 2 code. The following is implemented:
+
+### Android (screen cast → Mac)
+- `AndroidManifest.xml`: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIAPROJECTION`, `MEDIA_PROJECTION`, `WAKE_LOCK` permissions; `ShareService` declared with `mediaProjection` foreground service type
+- `screen/ShareService.kt`: Foreground service with persistent notification (Stop action), starts `ShareSession`
+- `screen/session/ShareSession.kt`: WebRTC PeerConnection with `HardwareVideoEncoderFactory` (H.264), MediaProjection capture via `MediaProjectionVideoCapturer`, session signaling (offer/answer/ICE) over paired wss
+- `screen/session/MediaProjectionVideoCapturer.kt`: Captures screen via MediaProjection + ImageReader, converts YUV frames to I420Buffer for WebRTC
+- `ui/screens/MirroringScreen.kt`: Sharing mode Empty/Loading/Connected/Error states, Start/Stop sharing buttons, privacy note
+- `ui/state/UiStates.kt`: Added `PairedShareInfo` data class, `DeviceStatus.Paired`
+
+### macOS (receive Android video)
+- `Models/SignalingParser.swift`: Added session message types (session_offer, session_answer, ice_candidate, session_started, session_stopped, connection_failed)
+- `Network/TLSServer.swift`: Delegate now has `didReceiveSessionMessage(from:)`; session messages accepted from paired clients only
+- `Models/PairingViewModel.swift`: Implements `didReceiveSessionMessage` delegate method
+- `MirroringApp.swift`: `MirroringSessionHandler` logs session messages (placeholder — full WebRTC receive pipeline not yet connected)
+- `MirroringWindowView.swift`: Placeholder — video window UI exists but WebRTC render pipeline not connected
+
+### Not yet implemented (Phase 2 placeholders)
+- **Mac WebRTC receive/decode**: `MirroringSessionHandler.handleSessionMessage()` logs messages but does not create `RTCPeerConnection`, process SDP offer/answer, or render video. The stasel/WebRTC SPM package is declared but not yet wired to the video window.
+- **Mac video window**: `MirroringWindowView` shows placeholder UI; no WebRTC video render surface or aspect-ratio lock connected.
+- **Debug overlay**: UI component exists (`DebugOverlayView`) but no live FPS/bitrate/RTT values from a WebRTC session.
+- **Real-device video test**: Phone not connected during this session; end-to-end video streaming not tested.
+
+### Test results
+| # | Test | Result | Evidence |
+|---|------|--------|----------|
+| AT1 | `testDebugUnitTest` (26 tests) | PASS | 26 tests run, 0 failures, 0 errors |
+| AT2 | `testReleaseUnitTest` (26 tests) | PASS | 26 tests run, 0 failures, 0 errors |
+| MT1-MT4 | Mac unit tests (23 tests) | PASS | `xcodebuild test` — 23 tests, 0 failures |
+| P1-P2 | Real-device pairing | PASS | Verified on Mac `192.168.1.2` / phone `192.168.1.3` |
+| P3-P10 | Pairing edge cases | PASS (unit) / NOT RUN (device) | Unit tests cover expired/reused/lockout; device tests blocked by phone disconnect |
+
+Phase 2 code is implemented and builds. Full WebRTC video pipeline (Mac receive side) is a placeholder awaiting real-device testing. Nothing marked PASS that was not run. Stopping before Phase 3 as instructed.

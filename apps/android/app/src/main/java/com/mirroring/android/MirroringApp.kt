@@ -39,6 +39,7 @@ import com.mirroring.android.ui.state.HomeUiState
 import com.mirroring.android.ui.state.MirroringMode
 import com.mirroring.android.ui.state.MirroringUiState
 import com.mirroring.android.ui.state.PairUiState
+import com.mirroring.android.ui.state.PairedShareInfo
 import com.mirroring.android.ui.theme.MirroringTheme
 
 @Composable
@@ -70,6 +71,7 @@ fun MirroringApp() {
         val services = remember { mutableStateMapOf<String, DiscoveredService>() }
         val scope = rememberCoroutineScope()
         var pairedDevicesMap by remember { mutableStateOf(emptyMap<String, PairedDevice>()) }
+        var sharingDeviceId by remember { mutableStateOf<String?>(null) }
         val pairedDevices = pairedDevicesMap.entries.map { entry ->
             DeviceSummary(entry.key, entry.value.name, DeviceStatus.Paired)
         }
@@ -110,7 +112,12 @@ fun MirroringApp() {
                 HomeScreen(
                     state = homeState,
                     onPair = { navController.navigate("pair") },
-                    onStartSharing = { navController.navigate("mirroring/${MirroringMode.Sharing.name}") },
+                    onStartSharing = { device ->
+                        sharingDeviceId = device.id
+                        navController.navigate("mirroring/${MirroringMode.Sharing.name}") {
+                            popUpTo("mirroring/${MirroringMode.Sharing.name}") { inclusive = true }
+                        }
+                    },
                     onOpenMirroringStatus = { navController.navigate("mirroring/${MirroringMode.Sharing.name}") },
                     onOpenSettings = { navigateToTopLevel("settings") },
                     onRetry = {},
@@ -156,6 +163,22 @@ fun MirroringApp() {
                 val mode = entry.arguments?.getString("mode")
                     ?.let { name -> MirroringMode.entries.firstOrNull { it.name == name } }
                     ?: MirroringMode.Sharing
+                var sharingDevice: PairedShareInfo? = null
+                val deviceId = sharingDeviceId
+                if (deviceId != null) {
+                    val pd = pairedDevicesMap[deviceId]
+                    val svc = services[deviceId]
+                    if (pd != null) {
+                        sharingDevice = PairedShareInfo(
+                            host = svc?.host ?: "",
+                            port = svc?.port ?: 0,
+                            macDeviceId = svc?.macDeviceId ?: deviceId,
+                            deviceId = deviceId,
+                            deviceName = pd.name,
+                            fingerprint = pd.fingerprint,
+                        )
+                    }
+                }
                 MirroringScreen(
                     state = MirroringUiState.Empty(mode),
                     onBack = { navController.popBackStack() },
@@ -167,6 +190,8 @@ fun MirroringApp() {
                     },
                     onRetry = {},
                     onStop = {},
+                    sharingDevice = sharingDevice,
+                    pairViewModel = pairViewModel,
                 )
             }
             composable("settings") {
