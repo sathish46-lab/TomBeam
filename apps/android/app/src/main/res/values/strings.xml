@@ -25,6 +25,7 @@
     <string name="status_online">Online</string>
     <string name="status_connected">Connected</string>
     <string name="status_offline">Offline</string>
+    <string name="status_paired">Paired</string>
 
     <!-- Pair (QR only) -->
     <string name="pair_title">Pair your Mac</string>
@@ -94,4 +95,10 @@
     <string name="settings_about_title">About</string>
     <string name="settings_about_version">Version %1$s (%2$d)</string>
     <string name="settings_about_note">LAN only. No accounts, no cloud, no internet relay.</string>
+
+    <!-- Settings: paired devices -->
+    <string name="settings_paired_devices_title">Paired devices</string>
+    <string name="settings_paired_devices_none">None</string>
+    <string name="settings_paired_devices_subtitle">Macs you pair with a QR code will appear here.</string>
+    <string name="settings_forget">Forget</string>
 </resources>

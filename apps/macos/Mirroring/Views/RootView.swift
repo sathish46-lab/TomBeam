@@ -30,7 +30,7 @@ struct RootView: View {
         switch currentPage {
         case .devices:
             HomeView(
-                state: .empty,
+                state: pairingViewModel.pairedDevices.isEmpty ? .empty : .connected(pairingViewModel.pairedDevices),
                 onPair: { selection = .pair },
                 onOpenMirroringWindow: openMirroringWindow,
                 onRetry: {}

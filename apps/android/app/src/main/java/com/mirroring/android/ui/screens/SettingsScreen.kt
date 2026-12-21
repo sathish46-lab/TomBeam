@@ -3,6 +3,7 @@ package com.mirroring.android.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,9 +14,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -31,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.mirroring.android.Appearance
 import com.mirroring.android.BuildConfig
 import com.mirroring.android.R
+import com.mirroring.android.domain.PairedDevice
 import com.mirroring.android.ui.components.MirroringBottomBar
 import com.mirroring.android.ui.components.ScreenScaffold
 import com.mirroring.android.ui.components.TopLevelTab
@@ -43,6 +46,8 @@ fun SettingsScreen(
     appearance: Appearance,
     onAppearanceChange: (Appearance) -> Unit,
     onOpenHome: () -> Unit,
+    pairedDevices: Map<String, PairedDevice> = emptyMap(),
+    onUnpair: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
@@ -111,6 +116,58 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyLarge,
                         color = palette.textSecondary,
                     )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = stringResource(R.string.settings_paired_devices_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.text,
+            )
+            Spacer(Modifier.height(12.dp))
+            if (pairedDevices.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.settings_paired_devices_none),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = palette.textSecondary,
+                )
+                Text(
+                    text = stringResource(R.string.settings_paired_devices_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                )
+            } else {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    pairedDevices.entries.forEach { (id, device) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column {
+                                Text(
+                                    text = device.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = palette.text,
+                                )
+                                Text(
+                                    text = "macos • ${id.take(8)}…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            if (onUnpair != null) {
+                                Button(
+                                    onClick = { onUnpair(id) },
+                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                ) {
+                                    Text(text = stringResource(R.string.settings_forget))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))

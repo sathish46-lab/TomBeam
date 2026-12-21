@@ -1,6 +1,6 @@
 package com.mirroring.android.ui.state
 
-enum class DeviceStatus { Online, Connected, Offline }
+enum class DeviceStatus { Online, Connected, Offline, Paired }
 
 data class DeviceSummary(
     val id: String,

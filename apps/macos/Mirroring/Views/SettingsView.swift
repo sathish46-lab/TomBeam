@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage("appearance") private var appearanceRaw = Appearance.system.rawValue
     @State private var screenRecordingAllowed = CGPreflightScreenCaptureAccess()
+    @EnvironmentObject private var pairingViewModel: PairingViewModel
     @Environment(\.palette) private var palette
 
     private var appVersion: String {
@@ -46,13 +47,20 @@ struct SettingsView: View {
             }
 
             Section("Paired devices") {
-                LabeledContent("Paired phones") {
-                    Text("None")
+                if pairingViewModel.pairedDevices.isEmpty {
+                    LabeledContent("Paired phones") {
+                        Text("None")
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    Text("Phones you pair with a QR code will appear here.")
+                        .font(.mirroringCaption)
                         .foregroundStyle(palette.textSecondary)
+                } else {
+                    PairedDevicesList(
+                        devices: pairingViewModel.pairedDevices,
+                        onUnpair: pairingViewModel.unpair(deviceId:)
+                    )
                 }
-                Text("Phones you pair with a QR code will appear here.")
-                    .font(.mirroringCaption)
-                    .foregroundStyle(palette.textSecondary)
             }
 
             Section("About") {
@@ -72,6 +80,46 @@ struct SettingsView: View {
         .onAppear {
             screenRecordingAllowed = CGPreflightScreenCaptureAccess()
         }
+    }
+}
+
+struct PairedDevicesList: View {
+    let devices: [DeviceSummary]
+    let onUnpair: (String) -> Void
+
+    var body: some View {
+        ForEach(devices, id: \.id) { device in
+            PairedDeviceRow(device: device, onForget: onUnpair)
+        }
+    }
+}
+
+struct PairedDeviceRow: View {
+    let device: DeviceSummary
+    let onForget: (String) -> Void
+    @Environment(\.palette) private var palette
+
+    private var subtitle: String {
+        String(device.id.prefix(8)) + "…"
+    }
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name)
+                    .font(.mirroringBody)
+                    .foregroundStyle(palette.text)
+                Text(subtitle)
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            Spacer(minLength: 8)
+            Button("Forget") { onForget(device.id) }
+                .buttonStyle(.plain)
+                .font(.mirroringCaption)
+                .foregroundStyle(palette.errorText)
+        }
+        .padding(.vertical, 4)
     }
 }
 

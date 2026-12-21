@@ -4,13 +4,17 @@ import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -22,15 +26,19 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mirroring.android.discovery.DiscoveredService
 import com.mirroring.android.discovery.NsdDiscovery
+import com.mirroring.android.domain.PairedDevice
 import com.mirroring.android.domain.PairingViewModel
 import com.mirroring.android.ui.screens.HomeScreen
 import com.mirroring.android.ui.screens.MirroringScreen
 import com.mirroring.android.ui.screens.PairScreen
 import com.mirroring.android.ui.screens.QrScanScreen
 import com.mirroring.android.ui.screens.SettingsScreen
+import com.mirroring.android.ui.state.DeviceStatus
+import com.mirroring.android.ui.state.DeviceSummary
 import com.mirroring.android.ui.state.HomeUiState
 import com.mirroring.android.ui.state.MirroringMode
 import com.mirroring.android.ui.state.MirroringUiState
+import com.mirroring.android.ui.state.PairUiState
 import com.mirroring.android.ui.theme.MirroringTheme
 
 @Composable
@@ -60,6 +68,19 @@ fun MirroringApp() {
         val pairViewModel = remember { PairingViewModel.create(context) }
         val discovery = remember { NsdDiscovery(context) }
         val services = remember { mutableStateMapOf<String, DiscoveredService>() }
+        val scope = rememberCoroutineScope()
+        var pairedDevicesMap by remember { mutableStateOf(emptyMap<String, PairedDevice>()) }
+        val pairedDevices = pairedDevicesMap.entries.map { entry ->
+            DeviceSummary(entry.key, entry.value.name, DeviceStatus.Paired)
+        }
+
+        LaunchedEffect(pairViewModel) {
+            val job = scope.launch {
+                pairViewModel.pairedDevices.collect { map: Map<String, PairedDevice> ->
+                    pairedDevicesMap = map
+                }
+            }
+        }
 
         DisposableEffect(discovery) {
             discovery.discover { service ->
@@ -68,6 +89,12 @@ fun MirroringApp() {
                 }
             }
             onDispose { discovery.shutdown() }
+        }
+
+        val homeState: HomeUiState = if (pairedDevices.isEmpty()) {
+            HomeUiState.Empty
+        } else {
+            HomeUiState.Connected(pairedDevices)
         }
 
         val navigateToTopLevel: (String) -> Unit = { route ->
@@ -81,7 +108,7 @@ fun MirroringApp() {
         NavHost(navController = navController, startDestination = "home") {
             composable("home") {
                 HomeScreen(
-                    state = HomeUiState.Empty,
+                    state = homeState,
                     onPair = { navController.navigate("pair") },
                     onStartSharing = { navController.navigate("mirroring/${MirroringMode.Sharing.name}") },
                     onOpenMirroringStatus = { navController.navigate("mirroring/${MirroringMode.Sharing.name}") },
@@ -90,7 +117,7 @@ fun MirroringApp() {
                 )
             }
             composable("pair") {
-                val uiState by pairViewModel.uiState.collectAsState()
+                val uiState: PairUiState by pairViewModel.uiState.collectAsState()
                 PairScreen(
                     state = uiState,
                     onBack = { navController.popBackStack() },
@@ -150,6 +177,8 @@ fun MirroringApp() {
                         appearance = newAppearance
                     },
                     onOpenHome = { navigateToTopLevel("home") },
+                    pairedDevices = pairedDevicesMap,
+                    onUnpair = { pairViewModel.unpair(it) },
                 )
             }
         }

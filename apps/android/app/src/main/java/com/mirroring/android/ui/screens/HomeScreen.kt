@@ -161,8 +161,9 @@ private fun ConnectedDevices(
                 DeviceStatus.Online -> stringResource(R.string.status_online)
                 DeviceStatus.Connected -> stringResource(R.string.status_connected)
                 DeviceStatus.Offline -> stringResource(R.string.status_offline)
+                DeviceStatus.Paired -> stringResource(R.string.status_paired)
             }
-            val tone = if (device.status == DeviceStatus.Offline) StatusTone.Neutral else StatusTone.Success
+            val tone = if (device.status == DeviceStatus.Offline || device.status == DeviceStatus.Paired) StatusTone.Neutral else StatusTone.Success
             DeviceCard(
                 name = device.name,
                 meta = stringResource(R.string.home_device_meta),

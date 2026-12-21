@@ -1,5 +1,10 @@
 package com.mirroring.android.domain
 
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 import java.security.SecureRandom
 
 data class TokenEntry(
@@ -23,11 +28,20 @@ sealed class ConsumeOutcome {
 
 enum class ConsumeReason { Unknown, Expired, Reused, Locked }
 
-class PairingStore(private val clock: () -> Long = { System.currentTimeMillis() }) {
+class PairingStore(
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val context: Context? = null,
+) {
+    private val prefs: SharedPreferences? = context?.applicationContext?.getSharedPreferences("mirroring_pairing", Context.MODE_PRIVATE)
+
     private val tokens = mutableMapOf<String, TokenEntry>()
-    private val pairedDevices = mutableMapOf<String, PairedDevice>()
+    private var pairedDevices = mutableMapOf<String, PairedDevice>()
     private var failureCount = 0
     private val lock = Any()
+
+    init {
+        loadPairedDevices()
+    }
 
     fun generateToken(): String {
         val token = SecureToken.next()
@@ -69,6 +83,7 @@ class PairingStore(private val clock: () -> Long = { System.currentTimeMillis() 
         synchronized(lock) {
             pairedDevices[deviceId] = PairedDevice(deviceId, name, platform, fingerprint)
         }
+        savePairedDevices()
     }
 
     fun isPaired(deviceId: String, fingerprint: String): Boolean = synchronized(lock) {
@@ -76,7 +91,9 @@ class PairingStore(private val clock: () -> Long = { System.currentTimeMillis() 
     }
 
     fun removePairedDevice(deviceId: String): Boolean = synchronized(lock) {
-        pairedDevices.remove(deviceId) != null
+        val removed = pairedDevices.remove(deviceId) != null
+        if (removed) savePairedDevices()
+        removed
     }
 
     val pairedDevicesSnapshot: Map<String, PairedDevice>
@@ -84,6 +101,42 @@ class PairingStore(private val clock: () -> Long = { System.currentTimeMillis() 
 
     fun clearTokens() {
         synchronized(lock) { tokens.clear() }
+    }
+
+    // MARK: - SharedPreferences persistence for paired devices
+
+    private fun savePairedDevices() {
+        val editor = prefs?.edit() ?: return
+        val array = JSONArray()
+        for ((_, device) in pairedDevices) {
+            val obj = JSONObject()
+            obj.put("deviceId", device.deviceId)
+            obj.put("name", device.name)
+            obj.put("platform", device.platform)
+            obj.put("fingerprint", device.fingerprint)
+            array.put(obj)
+        }
+        editor.putString("paired_devices", array.toString())
+        editor.apply()
+    }
+
+    private fun loadPairedDevices() {
+        val json = prefs?.getString("paired_devices", null) ?: return
+        try {
+            val array = JSONArray(json)
+            val map = mutableMapOf<String, PairedDevice>()
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val deviceId = obj.getString("deviceId")
+                val name = obj.getString("name")
+                val platform = obj.getString("platform")
+                val fingerprint = obj.getString("fingerprint")
+                map[deviceId] = PairedDevice(deviceId, name, platform, fingerprint)
+            }
+            pairedDevices = map
+        } catch (e: JSONException) {
+            // Corrupted prefs; start fresh.
+        }
     }
 }
 

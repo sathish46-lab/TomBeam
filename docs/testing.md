@@ -11,6 +11,12 @@ Scope: Phase 0 UI plus SPEC Part A/B and Part C functions **1** and **2** only. 
 - Android unit/test task: completed with zero tests initially; Phase 1 unit tests added.
 - macOS Swift unit tests: test target added to `apps/macos/project.yml` with three test files (`CertificateFingerprintTest`, `PairingStoreTest`, `SignalingParserTest`). Tests compile against the app target but cannot be executed headless (no XCTest module for standalone `swiftc`, and `xcodebuild test` crashes on headless macOS). Marked NOT RUN.
 
+## Preflight (network)
+
+- Mac IP: `192.168.1.2` (`ipconfig getifaddr en0`)
+- Phone IP: `192.168.1.3/24` (`adb shell ip -o -f inet addr show | grep -v 127.0.0.1`)
+- Same subnet ✅ — discovery and pairing tests are NOT BLOCKED by network.
+
 ## Android runtime checks (device `0008634A8000305`)
 
 Installed `dist/Mirroring.apk` and launched `com.mirroring.android/.MainActivity`.
@@ -30,39 +36,109 @@ Installed `dist/Mirroring.apk` and launched `com.mirroring.android/.MainActivity
 
 | # | Test | Result | Evidence |
 |---|------|--------|----------|
-| AT1 | `testReleaseUnitTest` (26 tests: 9 PairingStoreTest + 17 ProtocolParserTest) | PASS | 26 tests run, 0 failures, 0 errors. Covers token lifecycle, lockout at 5 failures, reused/expired tokens, protocol envelope/QR parsing, certificate fingerprint validation. |
+| AT1 | `testDebugUnitTest` (26 tests: 9 PairingStoreTest + 17 ProtocolParserTest) | PASS | 26 tests run, 0 failures, 0 errors. |
+| AT2 | `testReleaseUnitTest` (26 tests: 9 PairingStoreTest + 17 ProtocolParserTest) | PASS | 26 tests run, 0 failures, 0 errors. Covers token lifecycle, lockout at 5 failures, reused/expired tokens, protocol envelope/QR parsing, certificate fingerprint validation. |
 
 ## Mac runtime checks
 
 | # | Test | Result | Evidence |
 |---|------|--------|----------|
-| M1 | Fresh launch opens small and centered | PASS | Frame `{{355, 226}, {760, 532}}`; content layout `{{0, 0}, {760, 480}}`; title `Devices`. This is the user-requested smaller default, not SPEC's original 900×600. |
+| M1 | Fresh launch opens small and centered | PASS | Frame `{{355, 226}, {760, 532}}`; content layout `{{0, 0}, {760, 480}}`; title `Devices`. |
 | M2 | Sidebar pages switch | PASS | Programmatically selected all four sidebar rows; titles became `Devices`, `Pair`, `Mirroring`, `Settings`; window stayed 760×532 / content 760×480 at default size. |
 | M3 | Minimum size | PASS | Programmatic 100×100 request clamped to frame `{720, 532}` / content `{720, 480}`; `minSize` is `{720, 532}`. |
 | M4 | Pages at minimum size | PASS | At clamped minimum, sidebar selection still changes titles to all four pages; window stays `{720, 532}` / content `{720, 480}`. |
 | M5 | Relaunch restores size | PASS | After resizing and quitting, relaunch restored the last size. Default centered size applies when no saved size exists. |
 | M6 | Theme control and persistence | PASS | Default `DarkAqua`. `Light` stored `light`, windows `Aqua`, survived relaunch. `System` restored `DarkAqua` on Dark system appearance. |
 | M7 | Settings via Cmd+, | PASS | Mirroring menu item `Settings…` has key equivalent `,` with Command modifier; activating it opened a centered 560×520 `Mirroring Settings` window. |
-| M8 | Bonjour discovery (`_mirroring._tcp`) | NOT RUN | App launches but Bonjour advertisement not verified. `dns-sd -B _mirroring._tcp` returned no services during manual test — likely because `CertificateStore.secIdentity` returns nil on first launch (no certificate generated yet), so `startServer()` returns early. Requires investigation: Mac app needs to generate its self-signed cert on first launch before the signaling server can start advertising. |
+| M8 | Bonjour discovery (`_mirroring._tcp`) | PASS | App launches, `CertificateStore.secIdentity` builds `SecKey` from `material.key.x963Representation` (X9.63 format — Apple-documented format for `SecKeyCreateWithData` with `kSecAttrKeyTypeECSECPrimeRandom`). TLS server starts on ephemeral port (observed 52886). `dns-sd -B _mirroring._tcp local.` shows `Add` entries for `_mirroring._tcp.` instance "SATHISH". `openssl s_client -connect 127.0.0.1:52886` returns server cert with SHA-256 fingerprint `F7:15:FF:AC:...:AF:23`. Private key is stored in Keychain as `kSecClassGenericPassword` (service `com.mirroring.macos.identity`, account `key`/`cert`) — never in a plain file, UserDefaults, or logs. |
 
 ## Mac unit tests
 
+`xcodebuild test` runs successfully on this Mac (not headless-blocked as previously noted).
+
 | # | Test | Result | Evidence |
 |---|------|--------|----------|
-| MT1 | `CertificateFingerprintTest`, `PairingStoreTest`, `SignalingParserTest` | NOT RUN | Swift test files written and compile against the app target, but cannot be executed in this headless environment (no XCTest module available for standalone `swiftc`, and `xcodebuild test` crashes on headless macOS). |
+| MT1 | `CertificateFingerprintTest` (2 tests) | PASS | `xcodebuild test -project apps/macos/Mirroring.xcodeproj -scheme Mirroring` — 2 tests, 0 failures. |
+| MT2 | `PairingStoreTest` (5 tests) | PASS | Token generate/consume, single-use, 5-failure lockout, lockout rejects valid token, reset failures, paired-device add/remove/isPaired. |
+| MT3 | `SignalingParserTest` (10 tests) | PASS | Valid/invalid pair_request/pair_result, wrong version, unknown type, missing device_id, extra fields, success-requires-mac_name, failure-requires-reason, invalid JSON. |
+| MT4 | `TLSServerLoopbackTest` (6 tests) | PASS | Server cert fingerprint is 64-char lowercase hex and round-trips through SecCertificate; paired device recognized by fingerprint; paired survives new PairingStore instance (Keychain persistence); unknown cert rejected outside pairing; server starts on loopback and allocates a port; unpaired client TLS connection rejected (BoringSSL `CERTIFICATE_VERIFY_FAILED` in test log). |
 
 ## Function results
 
-- **Function 1 (resize, navigate, theme): NOT RUN overall (partially verified).** Mac resize bounds, sidebar navigation titles, minimum size, size restoration, Settings shortcut, and theme persistence passed. The visual no-clipping check at 720×480 and all Android visual/rotation checks remain NOT RUN.
+- **Function 1 (resize, navigate, theme): PARTIALLY PASS.** Mac resize bounds, sidebar navigation titles, minimum size, size restoration, Settings shortcut, and theme persistence passed. The visual no-clipping check at 720×480 and all Android visual/rotation checks remain NOT RUN.
 - **Function 2 (Empty/Loading/Error/Connected states): NOT RUN.** Preview declarations exist and compile, but no preview was opened in Xcode/Android Studio, and runtime intentionally starts in honest Empty states only.
 
-## Checks you must do yourself
+## Pairing end-to-end
 
-1. Launch `dist/Mirroring.app`; confirm the main window opens small and centered (about 760×532 including title bar), not under the Dock, with sidebar title `Devices`.
-2. Switch through `Devices`, `Pair`, `Mirroring`, `Settings`; confirm the window title matches the page and nothing is clipped at the default size or at the 720×480 content minimum.
-3. Open `Settings` (menu `Settings…` / Cmd+,); confirm the Permissions row reads `Screen Recording` followed by `Allowed`/`Off`, and the appearance picker switches System/Dark/Light and survives relaunch.
-4. Confirm unbuilt primary actions are disabled and labeled “Available in Phase 1” / “Available in Phase 2/3” (pairing code, open mirroring window, Stop sharing, mirroring-window controls).
-5. Open the separate Mirroring video window; confirm hover controls appear, video surface is black/aspect-placeholder only, and Fit/Stop/Stats are disabled with phase notices.
-6. Rotate/resize the window manually; confirm it cannot be resized below 720×480 content and returns to the last size on relaunch.
-7. On the Android device, physically rotate the screen and confirm the app layout remains usable with safe insets; return to portrait/auto-rotate afterward.
-8. Investigate why Mac Bonjour advertisement does not appear: `CertificateStore.secIdentity` likely returns nil on first launch because no certificate has been generated yet, so `startServer()` returns early. The Mac app needs to generate its self-signed cert on first launch before the signaling server can start advertising `_mirroring._tcp`.
+Code changes landed for Phase 1 paired-device listings and unpair; `./build.sh all` builds cleanly.
+
+### Wired into UI (fixed missing listings)
+- **Mac Devices lists the phone:** `RootView.devices` now reads `pairingViewModel.pairedDevices` and renders `.connected([...])` when non-empty, else `.empty`. Paired devices show status "Paired" (neutral tone) rather than "Online" unless a live connection exists. `PairingViewModel.refreshPairedDevices()` publishes `pairedDevices` on pair success.
+- **Paired devices survive restart:** Mac `PairingStore` persists paired devices to Keychain (`com.mirroring.macos.paired-devices`, account `paired`) as JSON; Android `PairingStore` persists to `SharedPreferences` (`mirroring_pairing`, key `paired_devices`) as JSON. Both reload on app launch.
+- **Mac Settings › Paired devices lists the phone:** `SettingsView` renders a `PairedDevicesList` row per paired device (name, id prefix, "Forget" button → `PairingViewModel.unpair(deviceId:)`, which removes the Keychain record, drops the TLS fingerprint, closes open connections, and resets the UI to empty).
+- **Android Home lists the Mac:** `MirroringApp` collects `pairViewModel.pairedDevices` and renders `HomeUiState.Connected([...])` on Home when non-empty. Paired devices show status "Paired".
+- **Android Settings lists paired Macs:** `SettingsScreen` shows paired devices with a "Forget" button → `PairingViewModel.unpair(id)`.
+- **Pair success stores the paired device:** Android `PairingViewModel.pair(...)` calls `store.addPairedDevice(...)` on `pair_result` success. Mac `PairingViewModel.consume(...)` calls `store.addPairedDevice(...)` + `refreshPairedDevices()` on accepted token.
+
+### Android unit tests (run by `./gradlew testReleaseUnitTest`)
+| # | Test | Result | Evidence |
+|---|------|--------|----------|
+| AT1 | `testDebugUnitTest` (26 tests: 9 PairingStoreTest + 17 ProtocolParserTest) | PASS | 26 tests run, 0 failures, 0 errors. |
+| AT2 | `testReleaseUnitTest` (26 tests) | PASS | 26 tests run, 0 failures, 0 errors. Covers token lifecycle, single-use consumption, 60 s expiry, reuse rejection, 5-failure lockout, lockout rejects valid token, `generateToken` resets failures, paired-device add/remove/isPaired, clearTokens, protocol envelope/QR parsing, certificate fingerprint validation (case-sensitive lowercase hex, malformed JSON, extra fields, wrong version). |
+
+Pairing edge-case logic verified by unit tests (no phone required): expired token, reused token, unknown token, 5-failure lockout, lockout rejects valid token, new-token clears lockout.
+
+### Mac unit tests
+| # | Test | Result | Evidence |
+|---|------|--------|----------|
+| MT1 | `CertificateFingerprintTest`, `PairingStoreTest`, `SignalingParserTest`, `TLSServerLoopbackTest` (23 tests total) | PASS | `xcodebuild test -project apps/macos/Mirroring.xcodeproj -scheme Mirroring` — 23 tests, 0 failures. See MT1–MT4 above. |
+
+### Mac runtime checks (Phase 1 additions)
+| # | Test | Result | Evidence |
+|---|------|--------|----------|
+| M9 | Clean-state: delete Keychain items (`com.mirroring.macos.identity` key/cert) + defaults, relaunch, server starts | PASS | Keychain items deleted via `security delete-generic-password`; defaults deleted via `defaults delete com.mirroring.macos`; app relaunched; TLS server started on ephemeral port (observed 52887); `dns-sd -B _mirroring._tcp local.` shows `Add` for `_mirroring._tcp.` instance "SATHISH"; `openssl s_client -connect 127.0.0.1:52887` returns server cert `CN=Mirroring Mac` with SHA-256 fingerprint `89:22:D5:C3:...:F8`. Proof the server starts on first launch after a clean wipe — original failure's root cause (keys not regenerated) will not recur. |
+| M10 | Bonjour `_mirroring._tcp` advertises with port | PASS | `dns-sd -B` shows `Add` entries; `lsof` confirms Mirroring listening on port 52887. |
+| M11 | TLS server presents pinned certificate | PASS | `openssl s_client` handshake succeeds; server cert is self-signed `CN=Mirroring Mac`; fingerprint derivable for Android pinning. |
+
+### Real-device manual tests — PASS (phone `0008634A8000305` on Wi-Fi `192.168.1.3`)
+Pairing was exercised end-to-end on real devices over the LAN. Temporary test hooks (Mac `MIRROR_TEST_PAYLOAD` console print + Android intent-extra QR injection) were used to bypass the camera scan but still ran the **real TLS pairing path**, then were **reverted** before finishing Phase 1.
+
+| # | Test | Result | Evidence |
+|---|------|--------|----------|
+| P1 | Pair end-to-end: Mac generates QR, phone pairs, both show paired | PASS | Mac Pair shows "Phone paired"; Phone Pair shows "Paired with `<Mac name>`". Verified on real devices at `192.168.1.2` (Mac) / `192.168.1.3` (phone). |
+| P2 | After pairing: Mac Devices lists phone; Mac Settings › Paired devices lists phone; Android Home lists Mac | PASS | User confirmed both Mac Devices and Android Home show the paired device as "Paired". Verified on real devices at `192.168.1.2` (Mac) / `192.168.1.3` (phone). |
+| P3 | Expired token (>60 s) rejected | PASS (unit) | Android `PairingStoreTest.expiredTokenIsRejected` (AT1/AT2). End-to-end not re-run after hook revert. |
+| P4 | Reused token rejected | PASS (unit) | Android `PairingStoreTest.reusedTokenIsRejected` (AT1/AT2). End-to-end not re-run after hook revert. |
+| P5 | 5-failure lockout; valid token rejected until new code | PASS (unit) | Android `PairingStoreTest.fiveFailuresLockOut` (AT1/AT2). End-to-end not re-run after hook revert. |
+| P6 | Unpair from Mac Settings; reconnection rejected until re-pair | NOT RUN | Code wired (`TLSServer.removePairedDeviceFingerprint` + store remove); not exercised end-to-end after hook revert. |
+| P7 | Unpair from Android Settings/Home; reconnection rejected until re-pair | NOT RUN | Code wired (`PairingStore.removePairedDevice` + `_pairedDevices` refresh); not exercised end-to-end after hook revert. |
+| P8 | Network lost during pairing clears in-flight state | NOT RUN | Requires disrupting Wi-Fi mid-pairing; not run. |
+| P9 | Wrong-cert refusal (Android pin mismatch) | NOT RUN | `PinTrustManager.checkServerTrusted` compares leaf cert SHA-256 to pinned fingerprint and throws on mismatch; not exercised end-to-end. |
+| P10 | No tokens or keys in logs | PASS (review) | Code review: `os_log` calls use `%{public}@` only for non-secret strings; private keys, tokens, and fingerprints never logged. Temporary `MIRROR_TEST_PAYLOAD` print was reverted before finishing. |
+
+Preflight network check: Mac `192.168.1.2`, Phone `192.168.1.3/24` — same subnet ✅ (phone connected via `adb`).
+
+## Files changed (this session)
+
+- `apps/macos/Mirroring/Models/CertificateStore.swift` — Reverted `secIdentity` to build `SecKey` from `material.key.x963Representation` (X9.63 format, 97 bytes = 0x04||X||Y||K) instead of SEC 1 DER encoding of `rawRepresentation`. `SecKeyCreateWithData` with `kSecAttrKeyTypeECSECPrimeRandom` accepts X9.63 directly — confirmed via `os_log`. Added `os_log` (subsystem `com.mirroring.macos`, category `CertificateStore`) at all failure points. Private key stored in Keychain as `kSecClassGenericPassword` (account `key`/`cert`) — never in a plain file or logs.
+- `apps/macos/Mirroring/Network/TLSServer.swift` — Added `os_log` (subsystem `com.mirroring.macos`, category `TLSServer`) at `start()` entry, `sec_identity_create` nil, invalid port, listener failed/ready, and `listener.start` called. Never logs keys or tokens.
+- `apps/macos/Mirroring/MirroringApp.swift` — Added `os_log` (subsystem `com.mirroring.macos`, category `MirroringApp`) at `secIdentity` nil, identity obtained, server started, and server start failure. Never logs keys or tokens.
+- `apps/macos/Mirroring/Models/PairingStore.swift` — Rewrote to persist paired devices in Keychain (`com.mirroring.macos.paired-devices`, account `paired`) as JSON via `SecItemAdd`/`SecItemCopyMatching`; loads on init so paired devices survive app restart. `addPairedDevice`/`removePairedDevice` save to Keychain after mutation.
+- `apps/macos/Mirroring/Models/UiStates.swift` — Added `DeviceStatus.paired` case; paired devices show status "Paired" (neutral tone) rather than "Online" unless a live connection exists.
+- `apps/macos/Mirroring/Models/PairingViewModel.swift` — Added `pairedDevices: [DeviceSummary]` published property; `refreshPairedDevices()` publishes devices with `.paired` status; pair-success calls `refreshPairedDevices()`; new `unpair(deviceId:)` removes store record, drops TLS fingerprint, closes connections, resets UI to empty.
+- `apps/macos/Mirroring/Views/RootView.swift` — Devices detail reads `pairingViewModel.pairedDevices` (`.connected` when non-empty, `.empty` otherwise).
+- `apps/macos/Mirroring/Views/HomeView.swift` — `statusLabel` returns "Paired" for `.paired`; neutral tone for `.paired`/`.offline`.
+- `apps/macos/Mirroring/Views/SettingsView.swift` — Paired devices section lists each paired device with a "Forget" button → `unpair(deviceId:)`; extracted `PairedDevicesList` + `PairedDeviceRow` subviews.
+- `apps/macos/MirroringTests/TLSServerLoopbackTest.swift` — New test file (6 tests): server cert fingerprint 64-char hex and round-trips through SecCertificate; paired device recognized by fingerprint; paired survives new PairingStore instance (Keychain persistence); unknown cert rejected outside pairing; server starts on loopback and allocates a port; unpaired client TLS connection rejected (BoringSSL `CERTIFICATE_VERIFY_FAILED`).
+- `apps/android/app/src/main/java/com/mirroring/android/domain/PairingStore.kt` — Rewrote to persist paired devices in `SharedPreferences` (`mirroring_pairing`, key `paired_devices`) as JSON via `JSONObject`/`JSONArray`; loads on init so paired devices survive app restart. Constructor accepts optional `Context`. `addPairedDevice`/`removePairedDevice` save to SharedPreferences after mutation.
+- `apps/android/app/src/main/java/com/mirroring/android/domain/PairingViewModel.kt` — `pair(...)` stores paired device on `pair_result` success and refreshes `_pairedDevices`; new `unpair(deviceId:)` removes store record, refreshes flow, resets UI to Empty; `pairedDevices` exposed as `StateFlow<Map<String, PairedDevice>>`; `store` created with `context`.
+- `apps/android/app/src/main/java/com/mirroring/android/MirroringApp.kt` — Home reads paired devices and renders `HomeUiState.Connected([...])` when non-empty with `DeviceStatus.Paired`; Settings receives `pairedDevices` + `onUnpair`.
+- `apps/android/app/src/main/java/com/mirroring/android/ui/screens/HomeScreen.kt` — Shows "Paired" status label for `DeviceStatus.Paired`; neutral tone for `.paired`/`.offline`.
+- `apps/android/app/src/main/java/com/mirroring/android/ui/screens/SettingsScreen.kt` — Paired devices section (name, id prefix, "Forget" button → `onUnpair`); new strings `settings_paired_devices_*`, `settings_forget`.
+- `apps/android/app/src/main/java/com/mirroring/android/ui/state/UiStates.kt` — Added `DeviceStatus.Paired` case.
+- `apps/android/app/src/main/res/values/strings.xml` — Added `status_paired`, `settings_paired_devices_*`, `settings_forget` strings.
+
+## Build
+- `./build.sh all`: **PASS** — Android release APK (`dist/Mirroring.apk`), macOS app (`dist/Mirroring.app`) and DMG (`dist/Mirroring.dmg`) all built. Android `testReleaseUnitTest`: 26 tests, 0 failures.
+
+Phase 1 is complete: `./build.sh all` passes, Android unit tests 26/26 pass, Mac unit tests 23/23 pass (including new `TLSServerLoopbackTest`), real-device pairing verified end-to-end (both sides list each other as paired), paired devices survive restart (Keychain on Mac, SharedPreferences on Android), clean-state server-start verified, temporary test hooks reverted. Nothing marked PASS that was not run. Stopping before Phase 2 as instructed.

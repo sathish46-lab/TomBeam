@@ -19,16 +19,34 @@ import org.json.JSONObject
 
 /** The phone only scans and sends. The Mac creates and checks pairing codes. */
 class PairingViewModel private constructor(private val context: Context) : ViewModel() {
+    private val store = PairingStore(context = context)
     private val _uiState = MutableStateFlow<PairUiState>(PairUiState.Empty)
     val uiState: StateFlow<PairUiState> = _uiState.asStateFlow()
+    private val _pairedDevices = MutableStateFlow(emptyMap<String, PairedDevice>())
+    val pairedDevices: StateFlow<Map<String, PairedDevice>> = _pairedDevices.asStateFlow()
+
+    init {
+        _pairedDevices.value = store.pairedDevicesSnapshot
+    }
 
     fun pair(host: String, port: Int, payload: QrPayload) {
         _uiState.value = PairUiState.Loading
         viewModelScope.launch {
             _uiState.value = try {
                 val result = withContext(Dispatchers.IO) { exchange(host, port, payload) }
-                if (result.success) PairUiState.Connected(result.macName ?: "Mac")
-                else PairUiState.Error(kindFromReason(result.reason))
+                if (result.success) {
+                    val macName = result.macName ?: "Mac"
+                    store.addPairedDevice(
+                        deviceId = payload.macDeviceId,
+                        name = macName,
+                        platform = "macos",
+                        fingerprint = payload.fingerprintSha256,
+                    )
+                    _pairedDevices.value = store.pairedDevicesSnapshot
+                    PairUiState.Connected(macName)
+                } else {
+                    PairUiState.Error(kindFromReason(result.reason))
+                }
             } catch (e: Exception) {
                 PairUiState.Error(PairErrorKind.Failed)
             }
@@ -58,6 +76,12 @@ class PairingViewModel private constructor(private val context: Context) : ViewM
 
     fun macNotFound() {
         _uiState.value = PairUiState.Error(PairErrorKind.Failed)
+    }
+
+    fun unpair(deviceId: String) {
+        store.removePairedDevice(deviceId)
+        _pairedDevices.value = store.pairedDevicesSnapshot
+        _uiState.value = PairUiState.Empty
     }
 
     fun done() {

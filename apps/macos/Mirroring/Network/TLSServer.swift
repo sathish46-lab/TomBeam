@@ -1,10 +1,12 @@
 import CryptoKit
 import Foundation
 import Network
+import os
 import Security
 
 /// Mutual-TLS WebSocket server. All mutable state lives on `queue`.
 final class TLSServer {
+    private static let log = OSLog(subsystem: "com.mirroring.macos", category: "TLSServer")
     protocol Delegate: AnyObject {
         func server(_ server: TLSServer,
                     didReceivePairRequest payload: PairRequestPayload,
@@ -32,7 +34,9 @@ final class TLSServer {
     var port: UInt16 { listener?.port?.rawValue ?? 0 }
 
     func start(on port: Int, identity: SecIdentity, macDeviceId: String) throws {
+        os_log("TLSServer: start called on port %{public}d", log: Self.log, type: .info, port)
         guard let local = sec_identity_create(identity) else {
+            os_log("TLSServer: sec_identity_create returned nil", log: Self.log, type: .error)
             throw TLSServerError.listenerCreationFailed
         }
         self.macDeviceId = macDeviceId
@@ -63,6 +67,7 @@ final class TLSServer {
             listener = try NWListener(using: parameters)
         } else {
             guard let raw = UInt16(exactly: port), let fixed = NWEndpoint.Port(rawValue: raw) else {
+                os_log("TLSServer: invalid port %{public}d", log: Self.log, type: .error, port)
                 throw TLSServerError.listenerCreationFailed
             }
             listener = try NWListener(using: parameters, on: fixed)
@@ -73,10 +78,15 @@ final class TLSServer {
             txtRecord: NWTXTRecord(["mac_device_id": macDeviceId]))
         listener.newConnectionHandler = { [weak self] in self?.accept($0) }
         listener.stateUpdateHandler = { state in
-            if case .failed(let error) = state { print("Listener failed: \(error)") }
+            if case .failed(let error) = state {
+                os_log("TLSServer: listener failed: %{public}@", log: Self.log, type: .error, String(describing: error))
+            } else if case .ready = state {
+                os_log("TLSServer: listener ready", log: Self.log, type: .info)
+            }
         }
         self.listener = listener
         listener.start(queue: queue)
+        os_log("TLSServer: listener.start called", log: Self.log, type: .info)
     }
 
     func stop() {

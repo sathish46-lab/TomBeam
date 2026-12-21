@@ -5,6 +5,7 @@ enum DeviceStatus {
     case online
     case connected
     case offline
+    case paired
 }
 
 struct DeviceSummary: Identifiable, Equatable {

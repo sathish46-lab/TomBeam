@@ -1,14 +1,19 @@
 import Foundation
+import Security
 
-/// In-memory pairing token store used by the Mac. Token validity and expiry
-/// are decided only by the Mac's clock.
+/// Pairing token and paired-device store used by the Mac.
+/// Token validity and expiry are decided only by the Mac's clock.
+/// Paired devices are persisted in the Keychain so they survive app restart.
 class PairingStore {
+    private static let pairedService = "com.mirroring.macos.paired-devices"
+    private static let pairedAccount = "paired"
+
     struct TokenEntry {
         var expiresAt: Date
         var used: Bool = false
     }
 
-    struct PairedDevice {
+    struct PairedDevice: Codable {
         let deviceId: String
         let name: String
         let platform: String
@@ -28,6 +33,10 @@ class PairingStore {
     private var pairedDevices = [String: PairedDevice]()
     private var _failureCount = 0
     private let lock = NSLock()
+
+    init() {
+        loadPairedDevicesFromKeychain()
+    }
 
     func generateToken() -> String {
         let token = SecureToken.next()
@@ -82,6 +91,7 @@ class PairingStore {
     func addPairedDevice(deviceId: String, name: String, platform: String, fingerprint: String) {
         lock.lock(); defer { lock.unlock() }
         pairedDevices[deviceId] = PairedDevice(deviceId: deviceId, name: name, platform: platform, fingerprint: fingerprint)
+        savePairedDevicesToKeychain()
     }
 
     func isPaired(deviceId: String, fingerprint: String) -> Bool {
@@ -91,7 +101,9 @@ class PairingStore {
 
     func removePairedDevice(deviceId: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return pairedDevices.removeValue(forKey: deviceId) != nil
+        let removed = pairedDevices.removeValue(forKey: deviceId) != nil
+        if removed { savePairedDevicesToKeychain() }
+        return removed
     }
 
     var pairedDevicesSnapshot: [String: PairedDevice] {
@@ -102,6 +114,38 @@ class PairingStore {
     func clearTokens() {
         lock.lock(); defer { lock.unlock() }
         tokens.removeAll()
+    }
+
+    // MARK: - Keychain persistence for paired devices
+
+    private func savePairedDevicesToKeychain() {
+        let array = Array(pairedDevices.values)
+        guard let data = try? JSONEncoder().encode(array) else { return }
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: PairingStore.pairedService,
+            kSecAttrAccount: PairingStore.pairedAccount,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecValueData] = data
+        _ = SecItemAdd(item as CFDictionary, nil)
+    }
+
+    private func loadPairedDevicesFromKeychain() {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: PairingStore.pairedService,
+            kSecAttrAccount: PairingStore.pairedAccount,
+            kSecReturnData: true,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let array = try? JSONDecoder().decode([PairedDevice].self, from: data) else { return }
+        for device in array {
+            pairedDevices[device.deviceId] = device
+        }
     }
 }
 

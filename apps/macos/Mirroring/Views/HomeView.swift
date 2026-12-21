@@ -74,7 +74,7 @@ struct HomeView: View {
                         name: device.name,
                         meta: "Android phone",
                         statusLabel: statusLabel(for: device.status),
-                        statusTone: device.status == .offline ? .neutral : .success,
+                        statusTone: device.status == .offline || device.status == .paired ? .neutral : .success,
                         actionTitle: "Open mirroring window",
                         action: onOpenMirroringWindow,
                         phase: "Phase 2"
@@ -93,6 +93,8 @@ struct HomeView: View {
             return "Connected"
         case .offline:
             return "Offline"
+        case .paired:
+            return "Paired"
         }
     }
 }

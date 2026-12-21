@@ -6,6 +6,7 @@ import SwiftUI
 final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     @Published private(set) var uiState: MacPairUiState = .empty
     @Published private(set) var activeCode: PairingCode?
+    @Published private(set) var pairedDevices: [DeviceSummary] = []
 
     private let store = PairingStore()
     private let macName: String
@@ -42,6 +43,7 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
             store.addPairedDevice(deviceId: deviceId, name: deviceName,
                                   platform: "android", fingerprint: deviceFingerprint)
             tlsServer?.addPairedDeviceFingerprint(deviceFingerprint)
+            refreshPairedDevices()
             DispatchQueue.main.async { [weak self] in
                 self?.onResult(success: true, reason: nil)
                 completion(true, nil)
@@ -110,4 +112,21 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     }
 
     var isLocked: Bool { store.isLocked() }
+
+    func refreshPairedDevices() {
+        let snapshot = store.pairedDevicesSnapshot
+        pairedDevices = snapshot.values.map {
+            DeviceSummary(id: $0.deviceId, name: $0.name, status: .paired)
+        }
+    }
+
+    func unpair(deviceId: String) {
+        guard let fingerprint = store.pairedDevicesSnapshot[deviceId]?.fingerprint else { return }
+        _ = store.removePairedDevice(deviceId: deviceId)
+        tlsServer?.removePairedDeviceFingerprint(fingerprint)
+        refreshPairedDevices()
+        if case .connected = uiState { uiState = .empty }
+        activeCode = nil
+        tlsServer?.pairingCodeInactive()
+    }
 }

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import Security
 import SwiftASN1
 import X509
@@ -7,11 +8,12 @@ import X509
 /// The Mac's P-256 key and self-signed certificate, kept in the Keychain.
 enum CertificateStore {
     private static let service = "com.mirroring.macos.identity"
+    private static let log = OSLog(subsystem: "com.mirroring.macos", category: "CertificateStore")
 
     private static let material: (key: P256.Signing.PrivateKey, der: Data)? = {
         do { return try loadOrCreate() }
         catch {
-            print("CertificateStore failed: \(error)")
+            os_log("CertificateStore failed: %{public}@", log: log, type: .error, String(describing: error))
             return nil
         }
     }()
@@ -29,19 +31,51 @@ enum CertificateStore {
     static let secIdentity: SecIdentity? = {
         guard let material,
               let cert = SecCertificateCreateWithData(nil, material.der as CFData) else {
-            print("CertificateStore: certificate rejected by Security framework")
+            os_log("CertificateStore: certificate rejected by Security framework", log: log, type: .error)
             return nil
         }
-        guard let key = loadPrivateKeyRef() else {
-            print("CertificateStore: could not load private key from Keychain")
+        let keyData = material.key.x963Representation
+        let attributes: [CFString: Any] = [
+            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+            kSecAttrKeySizeInBits: 256,
+        ]
+        guard let key = SecKeyCreateWithData(keyData as CFData, attributes as CFDictionary, nil) else {
+            os_log("CertificateStore: SecKeyCreateWithData returned nil", log: log, type: .error)
             return nil
         }
         guard let identity = SecIdentityCreate(nil, cert, key) else {
-            print("CertificateStore: could not build identity")
+            os_log("CertificateStore: SecIdentityCreate returned nil", log: log, type: .error)
             return nil
         }
+        os_log("CertificateStore: identity created successfully", log: log, type: .info)
         return identity
     }()
+
+    /// Encodes a raw P-256 private key scalar as SEC 1 ECPrivateKey DER for SecKeyCreateWithData.
+    private static func sec1DerPrivateKey(_ rawKey: Data) -> Data {
+        var der = Data()
+        der.append(0x30) // SEQUENCE
+        der.append(0x31) // total content length 49
+        der.append(0x02) // INTEGER
+        der.append(0x01) // length 1
+        der.append(0x01) // version
+        der.append(0x04) // OCTET STRING
+        der.append(0x20) // length 32
+        der.append(rawKey)
+        der.append(0xA0) // [0] context-specific
+        der.append(0x0A) // length 10
+        der.append(0x30) // SEQUENCE (ECParameters)
+        der.append(0x08) // length 8
+        der.append(0x06) // OID
+        der.append(0x05) // length 5
+        der.append(0x2B) // 1.2
+        der.append(0x81) // 840
+        der.append(0x04) // 10045
+        der.append(0x00) // 3
+        der.append(0x0A) // 7 (prime256v1)
+        return der
+    }
 
     private static func loadOrCreate() throws -> (key: P256.Signing.PrivateKey, der: Data) {
         if let keyData = read("key"), let der = read("cert") {
@@ -66,39 +100,9 @@ enum CertificateStore {
         try serializer.serialize(certificate)
         let der = Data(serializer.serializedBytes)
         try save("key", key.x963Representation)
-        try savePrivateKeyToKeychain(key.x963Representation)
         try save("cert", der)
+        os_log("CertificateStore: key and cert saved to Keychain", log: log, type: .info)
         return (key, der)
-    }
-
-    private static func loadPrivateKeyRef() -> SecKey? {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassKey,
-            kSecAttrApplicationTag: keyTag,
-            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeyClass: kSecAttrKeyClassPrivate,
-            kSecReturnRef: true,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let item else { return nil }
-        return unsafeBitCast(item, to: SecKey.self)
-    }
-
-    private static func savePrivateKeyToKeychain(_ data: Data) throws {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassKey,
-            kSecAttrApplicationTag: keyTag,
-            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeyClass: kSecAttrKeyClassPrivate,
-        ]
-        SecItemDelete(query as CFDictionary)
-        var item = query
-        item[kSecValueData] = data
-        let status = SecItemAdd(item as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
     }
 
     private static func query(_ account: String) -> [CFString: Any] {
@@ -121,6 +125,7 @@ enum CertificateStore {
         item[kSecValueData] = data
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else {
+            os_log("CertificateStore: SecItemAdd failed with status %{public}d", log: log, type: .error, Int(status))
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
     }

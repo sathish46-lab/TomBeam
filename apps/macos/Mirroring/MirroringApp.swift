@@ -1,6 +1,8 @@
 import SwiftUI
+import os
 
 struct MainWindowView: View {
+    private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringApp")
     @StateObject private var pairingViewModel = PairingViewModel()
     @State private var tlsServer: TLSServer?
     @State private var serverStarted = false
@@ -16,7 +18,12 @@ struct MainWindowView: View {
     }
 
     private func startServer() async {
-        guard !serverStarted, let identity = CertificateStore.secIdentity else { return }
+        guard !serverStarted else { return }
+        guard let identity = CertificateStore.secIdentity else {
+            os_log("MirroringApp: secIdentity is nil — cannot start signaling server", log: Self.log, type: .error)
+            return
+        }
+        os_log("MirroringApp: identity obtained, starting TLS server", log: Self.log, type: .info)
         let server = TLSServer()
         server.delegate = pairingViewModel
         pairingViewModel.link(tlsServer: server)
@@ -24,8 +31,9 @@ struct MainWindowView: View {
             try server.start(on: 0, identity: identity, macDeviceId: CertificateStore.deviceId)
             self.tlsServer = server
             self.serverStarted = true
+            os_log("MirroringApp: TLS server started on port %{public}d", log: Self.log, type: .info, server.port)
         } catch {
-            print("Failed to start signaling server: \(error)")
+            os_log("MirroringApp: failed to start signaling server: %{public}@", log: Self.log, type: .error, String(describing: error))
         }
     }
 }
