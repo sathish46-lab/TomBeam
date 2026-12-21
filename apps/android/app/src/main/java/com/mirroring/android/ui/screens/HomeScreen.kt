@@ -171,7 +171,6 @@ private fun ConnectedDevices(
                 statusTone = tone,
                 actionLabel = stringResource(R.string.home_device_action),
                 onAction = { onStartSharing(device) },
-                phase = "Phase 2",
             )
         }
         Spacer(Modifier.height(8.dp))

@@ -5,6 +5,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -73,48 +76,15 @@ fun MirroringScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val palette = LocalPalette.current
 
-    // MediaProjection permission state
-    var projectionGranted by remember { mutableStateOf(false) }
-    var projectionRequested by remember { mutableStateOf(false) }
-
-    val hasProjectionPermission = ContextCompat.checkSelfPermission(
-        context,
-        "android.permission.MEDIA_PROJECTION"
-    ) == PackageManager.PERMISSION_GRANTED
-
-    LaunchedEffect(Unit) {
-        if (!hasProjectionPermission && !projectionRequested) {
-            projectionRequested = true
-            // Request MEDIA_PROJECTION permission - this triggers the system dialog
-            // via MediaProjectionManager.createScreenCaptureIntent()
-            // For now, we just note that permission is needed; the actual capture
-            // consent is handled by ShareService when sharing starts.
-        }
-    }
-
-    // Sharing session state
     var isSharing by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pairViewModel, sharingDevice) {
-        if (pairViewModel != null) {
-            // Observe sharing state
-        }
-    }
-
-    fun startSharing() {
+    fun startShareService(data: Intent) {
         val device = sharingDevice ?: return
-        val pm = context.packageManager
-        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-        val intent = mgr.createScreenCaptureIntent()
-        // We can't startActivityForResult from Compose easily; instead, launch ShareService
-        // which will handle the MediaProjection flow. For now, we need the result code/data.
-        // In a real implementation, we'd use rememberLauncherForActivityResult.
-        // Here we use a simplified approach: the user grants consent via the system dialog,
-        // then we start the service.
+
         val serviceIntent = Intent(context, ShareService::class.java).apply {
             action = ShareService.ACTION_START
-            putExtra(ShareService.EXTRA_RESULT_CODE, android.app.Activity.RESULT_OK)
-            putExtra(ShareService.EXTRA_RESULT_DATA, intent)
+            putExtra(ShareService.EXTRA_RESULT_CODE, Activity.RESULT_OK)
+            putExtra(ShareService.EXTRA_RESULT_DATA, data)
             putExtra(ShareService.EXTRA_PINNED_FINGERPRINT, device.fingerprint)
             putExtra(ShareService.EXTRA_HOST, device.host)
             putExtra(ShareService.EXTRA_PORT, device.port)
@@ -134,6 +104,17 @@ fun MirroringScreen(
         isSharing = false
     }
 
+    // Screen capture consent via system dialog
+    val captureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.let { data ->
+                startShareService(data)
+            }
+        }
+    }
+
     ScreenScaffold(
         title = stringResource(R.string.mirroring_title),
         onBack = onBack,
@@ -148,14 +129,55 @@ fun MirroringScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 when (state.mode) {
-                    MirroringMode.Sharing -> StateMessage(
-                        icon = Icons.Filled.Lock,
-                        title = stringResource(R.string.mirroring_sharing_empty_title),
-                        body = stringResource(R.string.mirroring_sharing_empty_body),
-                        primaryLabel = stringResource(R.string.mirroring_sharing_empty_action),
-                        onPrimary = onGoHome,
-                        modifier = Modifier.widthIn(max = 360.dp),
-                    )
+                    MirroringMode.Sharing -> {
+                        if (sharingDevice != null) {
+                            Column(
+                                modifier = Modifier.widthIn(max = 360.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(48.dp),
+                                )
+                                Spacer(Modifier.height(16.dp))
+                                Text(
+                                    text = stringResource(R.string.mirroring_sharing_empty_title),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = palette.text,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = stringResource(R.string.mirroring_sharing_empty_body),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = palette.textSecondary,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(24.dp))
+                                PrimaryButton(
+                                    text = stringResource(R.string.mirroring_start_sharing),
+                                    onClick = {
+                                        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                                        val intent = mgr.createScreenCaptureIntent()
+                                        captureLauncher.launch(intent)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        } else {
+                            StateMessage(
+                                icon = Icons.Filled.Lock,
+                                title = stringResource(R.string.mirroring_sharing_empty_title),
+                                body = stringResource(R.string.mirroring_sharing_empty_body),
+                                primaryLabel = stringResource(R.string.mirroring_sharing_empty_action),
+                                onPrimary = onGoHome,
+                                modifier = Modifier.widthIn(max = 360.dp),
+                            )
+                        }
+                    }
 
                     MirroringMode.Viewing -> StateMessage(
                         icon = Icons.Filled.Lock,
@@ -229,7 +251,11 @@ fun MirroringScreen(
                 MirroringMode.Sharing -> SharingConnectedContent(
                     peerName = state.peerName,
                     isSharing = isSharing,
-                    onStartSharing = ::startSharing,
+                    onStartSharing = {
+                        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                        val intent = mgr.createScreenCaptureIntent()
+                        captureLauncher.launch(intent)
+                    },
                     onStopSharing = ::stopSharing,
                     modifier = contentModifier,
                 )

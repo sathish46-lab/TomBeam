@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebRTC
 
 struct MirroringWindowView: View {
     let state: MirroringWindowUiState
@@ -7,7 +8,9 @@ struct MirroringWindowView: View {
     var onStop: () -> Void = {}
     @State private var controlsVisible = false
     @State private var showStats = false
+    @State private var videoView: RTCMTLNSVideoView?
     @Environment(\.palette) private var palette
+    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
 
     var body: some View {
         ZStack {
@@ -31,6 +34,11 @@ struct MirroringWindowView: View {
             }
         }
         .background(WindowAspectRatioLock(aspectRatio: videoAspectRatio))
+        .onAppear {
+            if let view = videoView {
+                sessionHandler.setVideoView(view)
+            }
+        }
     }
 
     private var isConnected: Bool {
@@ -76,12 +84,11 @@ struct MirroringWindowView: View {
             )
             .padding(Tokens.screenPadding)
         case .connected(let peerName, let aspectRatio, let stats):
-            VideoSurfaceView(
-                aspectRatio: aspectRatio,
-                stats: showStats ? stats : nil,
-                cornerRadius: 0,
-                showsBorder: false
-            )
+            ZStack {
+                Color.black
+                VideoRendererView(videoView: $videoView)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityLabel("Video from \(peerName)")
         }
@@ -138,6 +145,21 @@ struct MirroringWindowView: View {
         let width = min(visible.width - 80, height * aspectRatio)
         window.setContentSize(NSSize(width: width, height: width / aspectRatio))
         window.center()
+    }
+}
+
+/// Renders an RTCVideoTrack using RTCMTLNSVideoView.
+struct VideoRendererView: NSViewRepresentable {
+    @Binding var videoView: RTCMTLNSVideoView?
+
+    func makeNSView(context: Context) -> RTCMTLNSVideoView {
+        let view = RTCMTLNSVideoView()
+        videoView = view
+        return view
+    }
+
+    func updateNSView(_ nsView: RTCMTLNSVideoView, context: Context) {
+        // Video track is set via sessionHandler.setVideoView()
     }
 }
 

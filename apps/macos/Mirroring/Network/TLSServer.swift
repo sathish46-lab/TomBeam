@@ -225,6 +225,19 @@ final class TLSServer {
         connection.send(content: data, contentContext: context, isComplete: true,
                         completion: .contentProcessed { _ in })
     }
+
+    /// Send a JSON text message to all connected paired clients.
+    func broadcast(text: String) {
+        guard let data = text.data(using: .utf8) else { return }
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "broadcast", metadata: [meta])
+        queue.async {
+            self.connections.values.forEach { connection, _ in
+                connection.send(content: data, contentContext: context, isComplete: true,
+                                completion: .contentProcessed { _ in })
+            }
+        }
+    }
 }
 
 enum TLSServerError: Error {

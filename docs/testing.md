@@ -158,21 +158,22 @@ Preflight network check: Mac `192.168.1.2`, Phone `192.168.1.3/24` — same subn
 - `screen/ShareService.kt`: Foreground service with persistent notification (Stop action), starts `ShareSession`
 - `screen/session/ShareSession.kt`: WebRTC PeerConnection with `HardwareVideoEncoderFactory` (H.264), MediaProjection capture via `MediaProjectionVideoCapturer`, session signaling (offer/answer/ICE) over paired wss
 - `screen/session/MediaProjectionVideoCapturer.kt`: Captures screen via MediaProjection + ImageReader, converts YUV frames to I420Buffer for WebRTC
-- `ui/screens/MirroringScreen.kt`: Sharing mode Empty/Loading/Connected/Error states, Start/Stop sharing buttons, privacy note
+- `ui/screens/MirroringScreen.kt`: Sharing mode Empty/Loading/Connected/Error states, Start/Stop sharing buttons, privacy note, MediaProjection consent via system dialog
 - `ui/state/UiStates.kt`: Added `PairedShareInfo` data class, `DeviceStatus.Paired`
 
 ### macOS (receive Android video)
 - `Models/SignalingParser.swift`: Added session message types (session_offer, session_answer, ice_candidate, session_started, session_stopped, connection_failed)
-- `Network/TLSServer.swift`: Delegate now has `didReceiveSessionMessage(from:)`; session messages accepted from paired clients only
-- `Models/PairingViewModel.swift`: Implements `didReceiveSessionMessage` delegate method
-- `MirroringApp.swift`: `MirroringSessionHandler` logs session messages (placeholder — full WebRTC receive pipeline not yet connected)
-- `MirroringWindowView.swift`: Placeholder — video window UI exists but WebRTC render pipeline not connected
+- `Network/TLSServer.swift`: Delegate now has `didReceiveSessionMessage(from:)`; session messages accepted from paired clients only; `broadcast(text:)` to send answer/ICE back to phone
+- `Models/PairingViewModel.swift`: Implements `didReceiveSessionMessage` delegate method; `setSessionHandler()` to link session handler
+- `Network/MirroringSessionReceiver.swift`: WebRTC PeerConnection with `RTCDefaultVideoDecoderFactory`, processes SDP offer/answer, generates ICE candidates, renders remote video track via `RTCMTLNSVideoView`
+- `MirroringApp.swift`: `MirroringSessionHandler` (ObservableObject) orchestrates receiver, wires answer/ICE callbacks back via TLS broadcast, tracks `isReceiving` state
+- `Views/MirroringWindowView.swift`: `VideoRendererView` renders remote video track via `RTCMTLNSVideoView`, aspect-ratio lock, `WindowAspectRatioLock`, debug overlay placeholder
+- `Views/MirroringView.swift`: Shows "Receiving" state when `isReceiving` is true, "Show mirroring window" button
 
 ### Not yet implemented (Phase 2 placeholders)
-- **Mac WebRTC receive/decode**: `MirroringSessionHandler.handleSessionMessage()` logs messages but does not create `RTCPeerConnection`, process SDP offer/answer, or render video. The stasel/WebRTC SPM package is declared but not yet wired to the video window.
-- **Mac video window**: `MirroringWindowView` shows placeholder UI; no WebRTC video render surface or aspect-ratio lock connected.
 - **Debug overlay**: UI component exists (`DebugOverlayView`) but no live FPS/bitrate/RTT values from a WebRTC session.
-- **Real-device video test**: Phone not connected during this session; end-to-end video streaming not tested.
+- **Real-device video test**: Phone not connected during this session; end-to-end video streaming not tested. Mac receive pipeline connects and processes SDP but video rendering not yet verified end-to-end.
+- **Android capture consent**: Uses `rememberLauncherForActivityResult` to trigger system MediaProjection dialog; actual consent grant not yet verified end-to-end.
 
 ### Test results
 | # | Test | Result | Evidence |
@@ -183,4 +184,4 @@ Preflight network check: Mac `192.168.1.2`, Phone `192.168.1.3/24` — same subn
 | P1-P2 | Real-device pairing | PASS | Verified on Mac `192.168.1.2` / phone `192.168.1.3` |
 | P3-P10 | Pairing edge cases | PASS (unit) / NOT RUN (device) | Unit tests cover expired/reused/lockout; device tests blocked by phone disconnect |
 
-Phase 2 code is implemented and builds. Full WebRTC video pipeline (Mac receive side) is a placeholder awaiting real-device testing. Nothing marked PASS that was not run. Stopping before Phase 3 as instructed.
+Phase 2 code is implemented and builds. Android capture+encode+signal pipeline complete. Mac receive pipeline connects, processes SDP offer/answer, generates ICE candidates, and renders via RTCMTLNSVideoView. End-to-end video streaming not yet verified on real devices. Nothing marked PASS that was not run. Stopping before Phase 3 as instructed.

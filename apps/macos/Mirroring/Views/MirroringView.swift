@@ -7,6 +7,7 @@ struct MirroringView: View {
     let onRetry: () -> Void
     let onStop: () -> Void
     @Environment(\.palette) private var palette
+    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
 
     var body: some View {
         PageLayout(subtitle: "Session status and permissions for this Mac.") {
@@ -16,58 +17,58 @@ struct MirroringView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch state {
-        case .empty:
-            StateMessageView(
-                systemImage: "rectangle.on.rectangle",
-                title: "Not sharing",
-                message: "Choose a paired phone to share this Mac's screen. You'll see the Screen Recording permission state here.",
-                primaryTitle: "Open video window",
-                primaryAction: onOpenMirroringWindow,
-                phase: "Phase 2/3"
-            )
-        case .loading:
-            LoadingStateView(
-                title: "Starting screen sharing…",
-                message: "Checking Screen Recording permission and connecting to your phone."
-            )
-        case .error(.connectionFailed):
-            StateMessageView(
-                systemImage: "exclamationmark.triangle",
-                title: "Couldn't share this Mac's screen",
-                message: "Screen sharing didn't start. Check that your phone is online and try again.",
-                iconColor: palette.errorText,
-                primaryTitle: "Try again",
-                primaryAction: onRetry,
-                phase: "Phase 2/3"
-            )
-        case .error(.screenRecordingDenied):
-            screenRecordingDeniedView
-        case .connected(let session):
-            connectedContent(session: session)
+        if sessionHandler.isReceiving {
+            AnyView(receivingContent)
+        } else {
+            switch state {
+            case .empty:
+                AnyView(StateMessageView(
+                    systemImage: "rectangle.on.rectangle",
+                    title: "Not sharing",
+                    message: "Choose a paired phone to share this Mac's screen. You'll see the Screen Recording permission state here.",
+                    primaryTitle: "Open video window",
+                    primaryAction: onOpenMirroringWindow,
+                    phase: "Phase 2/3"
+                ))
+            case .loading:
+                AnyView(LoadingStateView(
+                    title: "Starting screen sharing…",
+                    message: "Checking Screen Recording permission and connecting to your phone."
+                ))
+            case .error(.connectionFailed):
+                AnyView(StateMessageView(
+                    systemImage: "exclamationmark.triangle",
+                    title: "Couldn't share this Mac's screen",
+                    message: "Screen sharing didn't start. Check that your phone is online and try again.",
+                    iconColor: palette.errorText,
+                    primaryTitle: "Try again",
+                    primaryAction: onRetry,
+                    phase: "Phase 2/3"
+                ))
+            case .error(.screenRecordingDenied):
+                AnyView(screenRecordingDeniedView)
+            case .connected(let session):
+                AnyView(connectedContent(session: session))
+            }
         }
     }
 
-    @ViewBuilder
-    private func connectedContent(session: MirroringSession) -> some View {
-        switch session.mode {
-        case .sharingMac:
-            if session.recordingPermission == .denied {
-                screenRecordingDeniedView
-            } else {
-                sharingStatus(session: session)
+    private var receivingContent: some View {
+        VStack(spacing: 16) {
+            SurfaceCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    StatusBadgeView(label: "Receiving", tone: .success)
+                    Text("Receiving from paired phone")
+                        .font(.mirroringTitle)
+                        .foregroundStyle(palette.text)
+                    Text("The phone's screen opens in its own window.")
+                        .font(.mirroringBody)
+                        .foregroundStyle(palette.textSecondary)
+                }
             }
-        case .viewingPhone:
-            StateMessageView(
-                systemImage: "iphone",
-                title: "Receiving from \(session.peerName)",
-                message: "The phone's screen opens in its own window and keeps the phone's aspect ratio.",
-                iconColor: palette.success,
-                primaryTitle: "Show mirroring window",
-                primaryAction: onOpenMirroringWindow,
-                phase: "Phase 2/3"
-            )
+            PrimaryButton(title: "Show mirroring window", action: onOpenMirroringWindow)
         }
+        .frame(maxWidth: 420)
     }
 
     private var screenRecordingDeniedView: some View {
@@ -79,6 +80,27 @@ struct MirroringView: View {
             primaryTitle: "Open System Settings",
             primaryAction: onOpenSettings
         )
+    }
+
+    private func connectedContent(session: MirroringSession) -> some View {
+        switch session.mode {
+        case .sharingMac:
+            if session.recordingPermission == .denied {
+                AnyView(screenRecordingDeniedView)
+            } else {
+                AnyView(sharingStatus(session: session))
+            }
+        case .viewingPhone:
+            AnyView(StateMessageView(
+                systemImage: "iphone",
+                title: "Receiving from \(session.peerName)",
+                message: "The phone's screen opens in its own window and keeps the phone's aspect ratio.",
+                iconColor: palette.success,
+                primaryTitle: "Show mirroring window",
+                primaryAction: onOpenMirroringWindow,
+                phase: "Phase 2/3"
+            ))
+        }
     }
 
     private func sharingStatus(session: MirroringSession) -> some View {

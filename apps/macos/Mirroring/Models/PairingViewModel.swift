@@ -11,6 +11,7 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     private let store = PairingStore()
     private let macName: String
     private weak var tlsServer: TLSServer?
+    private var sessionHandler: MirroringSessionHandler?
 
     init(macName: String = Host.current().localizedName ?? "Mac") {
         self.macName = macName
@@ -20,6 +21,11 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     /// notify it when pairing codes become active/inactive.
     func link(tlsServer: TLSServer) {
         self.tlsServer = tlsServer
+    }
+
+    /// Set the session handler for WebRTC session messages.
+    func setSessionHandler(_ handler: MirroringSessionHandler) {
+        self.sessionHandler = handler
     }
 
     // MARK: - TLSServer.Delegate
@@ -69,9 +75,7 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     func server(_ server: TLSServer,
                 didReceiveSessionMessage text: String,
                 from deviceId: String) {
-        // Forward session messages to the WebRTC session handler.
-        // In Phase 2, this handles session_offer, ice_candidate, etc.
-        MirroringSessionHandler.handleSessionMessage(text, from: deviceId)
+        sessionHandler?.handleSignalingMessage(text, from: deviceId)
     }
 
     func generateCode() {
