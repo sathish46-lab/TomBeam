@@ -103,7 +103,6 @@ fun HomeScreen(
                         body = stringResource(R.string.home_empty_body),
                         primaryLabel = stringResource(R.string.home_empty_action),
                         onPrimary = onPair,
-                        phase = "Phase 1",
                         modifier = Modifier.widthIn(max = 360.dp),
                     )
 
@@ -120,7 +119,6 @@ fun HomeScreen(
                         body = stringResource(R.string.home_error_body),
                         primaryLabel = stringResource(R.string.common_try_again),
                         onPrimary = onRetry,
-                        phase = "Phase 1",
                         modifier = Modifier.widthIn(max = 360.dp),
                     )
 

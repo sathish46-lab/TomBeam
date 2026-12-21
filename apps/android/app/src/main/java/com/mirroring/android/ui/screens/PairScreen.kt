@@ -88,7 +88,6 @@ fun PairScreen(
                         body = stringResource(copy.body),
                         primaryLabel = stringResource(copy.action),
                         onPrimary = onPrimaryAction,
-                        phase = "Phase 1",
                         modifier = Modifier.widthIn(max = 360.dp),
                     )
                 }
@@ -100,7 +99,6 @@ fun PairScreen(
                     body = stringResource(R.string.pair_connected_body),
                     primaryLabel = stringResource(R.string.common_done),
                     onPrimary = onDone,
-                    phase = "Phase 1",
                     modifier = Modifier.widthIn(max = 360.dp),
                 )
             }
@@ -174,7 +172,6 @@ private fun PairEmptyContent(
                     text = stringResource(R.string.pair_scan_action),
                     onClick = onScan,
                     modifier = Modifier.fillMaxWidth(),
-                    phase = "Phase 1",
                 )
     }
 }

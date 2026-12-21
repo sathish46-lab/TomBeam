@@ -1,9 +1,30 @@
 import SwiftUI
 
 struct MainWindowView: View {
+    @StateObject private var pairingViewModel = PairingViewModel()
+    @State private var tlsServer: TLSServer?
+    @State private var serverStarted = false
+
     var body: some View {
         AppRoot {
             RootView()
+        }
+        .environmentObject(pairingViewModel)
+        .task {
+            await startServer()
+        }
+    }
+
+    private func startServer() async {
+        guard !serverStarted, let identity = CertificateStore.secIdentity else { return }
+        let server = TLSServer()
+        server.delegate = pairingViewModel
+        do {
+            try server.start(on: 0, identity: identity, macDeviceId: CertificateStore.deviceId)
+            self.tlsServer = server
+            self.serverStarted = true
+        } catch {
+            print("Failed to start signaling server: \(error)")
         }
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RootView: View {
     @State private var selection: SidebarItem? = .devices
+    @EnvironmentObject private var pairingViewModel: PairingViewModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.palette) private var palette
 
@@ -36,10 +37,13 @@ struct RootView: View {
             )
         case .pair:
             PairView(
-                state: .empty,
-                onGenerate: {},
-                onRetry: {},
-                onDone: { selection = .devices }
+                state: pairingViewModel.uiState,
+                onGenerate: pairingViewModel.generateCode,
+                onRetry: pairingViewModel.generateCode,
+                onDone: {
+                    pairingViewModel.done()
+                    selection = .devices
+                }
             )
         case .mirroring:
             MirroringView(

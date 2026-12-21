@@ -9,6 +9,7 @@ Scope: Phase 0 UI plus SPEC Part A/B and Part C functions **1** and **2** only. 
 - Build command: `export JAVA_HOME="$(/usr/libexec/java_home -v 17)"; export ANDROID_HOME="$HOME/Library/Android/sdk"; ./build.sh`
 - `./build.sh`: **PASS** — Android release APK and macOS app/DMG built into `dist/` (`Mirroring.apk`, `Mirroring.app`, `Mirroring.dmg`).
 - Android unit/test task: completed with zero tests; protocol/pairing unit tests are Phase 1.
+- macOS Swift unit tests: test target added to `apps/macos/project.yml` with three test files (`CertificateFingerprintTest`, `PairingStoreTest`, `SignalingParserTest`). Tests compile but cannot be executed in this headless environment (no XCTest module available for standalone `swiftc`, and `xcodebuild test` crashes on headless macOS). Marked NOT RUN.
 
 ## Android runtime checks (device `0008634A8000305`)
 

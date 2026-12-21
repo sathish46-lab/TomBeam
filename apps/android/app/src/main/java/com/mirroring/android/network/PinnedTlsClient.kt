@@ -1,0 +1,203 @@
+package com.mirroring.android.network
+
+import android.util.Base64
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.Socket
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.KeyManager
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+import com.mirroring.android.domain.sha256Hex
+
+private const val FRAME_READ_TIMEOUT_MS = 10_000
+
+class PinTrustManager(private val pinnedFingerprintSha256: String) : X509TrustManager {
+    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+        // Client auth is not used by the Android client.
+    }
+
+    override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+        if (chain.isEmpty()) throw CertificateException("empty certificate chain")
+        val der = chain[0].encoded ?: throw CertificateException("leaf certificate has no DER encoding")
+        val fingerprint = sha256Hex(der)
+        if (!fingerprint.equals(pinnedFingerprintSha256, ignoreCase = true)) {
+            throw CertificateException("TLS certificate pin mismatch")
+        }
+    }
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+}
+
+class PinnedTlsClient private constructor(
+    private val pinnedFingerprintSha256: String,
+    private val keyManagers: Array<KeyManager>?,
+) {
+    private var socket: SSLSocket? = null
+    private var input: InputStream? = null
+    private var output: OutputStream? = null
+
+    fun connect(host: String, port: Int) {
+        val context = SSLContext.getInstance("TLS")
+        context.init(keyManagers, arrayOf<TrustManager>(PinTrustManager(pinnedFingerprintSha256)), SecureRandom())
+        val factory = context.socketFactory
+        val raw = factory.createSocket(host, port) as SSLSocket
+        raw.soTimeout = FRAME_READ_TIMEOUT_MS
+        raw.startHandshake()
+        // WebSocket text handshake over the TLS channel.
+        val keyBytes = ByteArray(16)
+        SecureRandom().nextBytes(keyBytes)
+        val key = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
+        val request =
+            "GET / HTTP/1.1\r\n" +
+                "Host: $host:$port\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Key: $key\r\n" +
+                "Sec-WebSocket-Version: 13\r\n" +
+                "\r\n"
+        output = raw.outputStream
+        input = raw.inputStream
+        output!!.write(request.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+        output!!.flush()
+        val response = readUntilBlankLine(input!!)
+        if (!response.contains(" 101 ")) {
+            throw IOException("WebSocket handshake failed: $response")
+        }
+        socket = raw
+    }
+
+    fun sendText(text: String) {
+        val out = output ?: throw IOException("not connected")
+        val payload = text.toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+        val maskKey = ByteArray(4)
+        SecureRandom().nextBytes(maskKey)
+        val masked = ByteArray(payload.size)
+        for (i in payload.indices) {
+            masked[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
+        }
+        out.write(encodeTextFrame(masked, maskKey))
+        out.flush()
+    }
+
+    fun receiveText(): String? {
+        val inputStream = input ?: return null
+        val b0 = readByte(inputStream)
+        if (b0 == -1) return null
+        val b1 = readByte(inputStream)
+        if (b1 == -1) return null
+        val fin = (b0 and 0x80) != 0
+        val opcode = b0 and 0x0F
+        if (!fin || opcode != 0x1) throw IOException("expected final text frame, got op=$opcode fin=$fin")
+        val masked = (b1 and 0x80) != 0
+        var length = b1 and 0x7F
+        var extra = 0
+        if (length == 126) extra = 2
+        else if (length == 127) extra = 8
+        val ext = readFully(inputStream, extra)
+        length = when {
+            extra == 0 -> length
+            extra == 2 -> (ext[0].toInt() shl 8) or (ext[1].toInt() and 0xFFFF)
+            else -> {
+                var v = 0L
+                for (byte in ext) v = (v shl 8) or (byte.toInt().toLong() and 0xFFL)
+                if (v > Int.MAX_VALUE) throw IOException("frame too large")
+                v.toInt()
+            }
+        }
+        val maskKey = if (masked) readFully(inputStream, 4) else null
+        val payload = readFully(inputStream, length)
+        val unmasked = if (masked) {
+            ByteArray(length) { i -> (payload[i].toInt() xor (maskKey!![i % 4].toInt())).toByte() }
+        } else payload
+        return String(unmasked, java.nio.charset.StandardCharsets.UTF_8)
+    }
+
+    fun close() {
+        try { input?.close() } catch (_: Exception) {}
+        try { output?.close() } catch (_: Exception) {}
+        try { socket?.close() } catch (_: Exception) {}
+        socket = null; input = null; output = null
+    }
+
+    private fun readUntilBlankLine(input: InputStream): String {
+        val sb = StringBuilder()
+        val buf = ByteArray(1)
+        var prevCr = false
+        var consecutiveCrLf = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n == -1) break
+            val c = buf[0].toChar()
+            sb.append(c)
+            if (c == '\n') {
+                if (prevCr) consecutiveCrLf++ else consecutiveCrLf = 0
+                if (consecutiveCrLf >= 2) break
+                prevCr = false
+            } else if (c == '\r') {
+                prevCr = true
+            } else {
+                prevCr = false
+                consecutiveCrLf = 0
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun readByte(input: InputStream): Int {
+        val b = ByteArray(1)
+        return if (input.read(b) == 1) b[0].toInt() and 0xFF else -1
+    }
+
+    private fun readFully(input: InputStream, count: Int): ByteArray {
+        if (count == 0) return ByteArray(0)
+        val buf = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            val n = input.read(buf, offset, count - offset)
+            if (n == -1) throw IOException("eof")
+            offset += n
+        }
+        return buf
+    }
+
+    private fun encodeTextFrame(payload: ByteArray, maskKey: ByteArray): ByteArray {
+        val len = payload.size
+        val lenBytes = when {
+            len < 126 -> byteArrayOf((0x80 or len).toByte())
+            len <= 0xFFFF -> {
+                val b = ByteArray(2)
+                b[0] = (len ushr 8 and 0xFF).toByte()
+                b[1] = (len and 0xFF).toByte()
+                byteArrayOf((0x80 or 126).toByte()) + b
+            }
+            else -> {
+                val b = ByteArray(8)
+                var v = len.toLong()
+                for (idx in 7 downTo 0) {
+                    b[idx] = (v and 0xFF).toByte()
+                    v = v ushr 8
+                }
+                byteArrayOf((0x80 or 127).toByte()) + b
+            }
+        }
+        return byteArrayOf((0x80 or 0x1).toByte()) + lenBytes + maskKey + payload
+    }
+
+    companion object {
+        fun create(pinnedFingerprintSha256: String): PinnedTlsClient =
+            PinnedTlsClient(pinnedFingerprintSha256, null)
+
+        fun createWithClientCert(
+            pinnedFingerprintSha256: String,
+            keyManagers: Array<KeyManager>,
+        ): PinnedTlsClient =
+            PinnedTlsClient(pinnedFingerprintSha256, keyManagers)
+    }
+}

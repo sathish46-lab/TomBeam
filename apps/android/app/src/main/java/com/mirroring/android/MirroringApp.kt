@@ -3,8 +3,11 @@ package com.mirroring.android
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -17,14 +20,17 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.mirroring.android.discovery.DiscoveredService
+import com.mirroring.android.discovery.NsdDiscovery
+import com.mirroring.android.domain.PairingViewModel
 import com.mirroring.android.ui.screens.HomeScreen
 import com.mirroring.android.ui.screens.MirroringScreen
 import com.mirroring.android.ui.screens.PairScreen
+import com.mirroring.android.ui.screens.QrScanScreen
 import com.mirroring.android.ui.screens.SettingsScreen
 import com.mirroring.android.ui.state.HomeUiState
 import com.mirroring.android.ui.state.MirroringMode
 import com.mirroring.android.ui.state.MirroringUiState
-import com.mirroring.android.ui.state.PairUiState
 import com.mirroring.android.ui.theme.MirroringTheme
 
 @Composable
@@ -51,19 +57,28 @@ fun MirroringApp() {
 
     MirroringTheme(darkTheme = darkTheme) {
         val navController = rememberNavController()
+        val pairViewModel = remember { PairingViewModel.create(context) }
+        val discovery = remember { NsdDiscovery(context) }
+        val services = remember { mutableStateMapOf<String, DiscoveredService>() }
+
+        DisposableEffect(discovery) {
+            discovery.discover { service ->
+                service.macDeviceId?.let { id ->
+                    services[id] = service
+                }
+            }
+            onDispose { discovery.shutdown() }
+        }
+
         val navigateToTopLevel: (String) -> Unit = { route ->
             navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
-                }
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                 launchSingleTop = true
                 restoreState = true
             }
         }
-        NavHost(
-            navController = navController,
-            startDestination = "home",
-        ) {
+
+        NavHost(navController = navController, startDestination = "home") {
             composable("home") {
                 HomeScreen(
                     state = HomeUiState.Empty,
@@ -75,15 +90,31 @@ fun MirroringApp() {
                 )
             }
             composable("pair") {
+                val uiState by pairViewModel.uiState.collectAsState()
                 PairScreen(
-                    state = PairUiState.Empty,
+                    state = uiState,
                     onBack = { navController.popBackStack() },
-                    onPrimaryAction = {},
+                    onPrimaryAction = { navController.navigate("qr_scan") },
                     onDone = {
+                        pairViewModel.done()
                         navController.navigate("home") {
                             popUpTo("home") { inclusive = true }
                         }
                     },
+                )
+            }
+            composable("qr_scan") {
+                QrScanScreen(
+                    onResult = { payload ->
+                        payload.macDeviceId?.let { macDeviceId ->
+                            val service = services[macDeviceId]
+                            service?.let { s ->
+                                pairViewModel.pair(s.host, s.port, payload)
+                            }
+                        }
+                    },
+                    onCompleted = { navController.popBackStack() },
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(

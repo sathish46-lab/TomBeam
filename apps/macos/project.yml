@@ -52,12 +52,33 @@ targets:
           - _mirroring._tcp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+
+  MirroringTests:
+    type: bundle
+    platform: macOS
+    sources:
+      - path: MirroringTests
+    dependencies:
+      - target: Mirroring
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mirroring.macos.Tests
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: NO
+        BUNDLE_LOADER: $(TEST_HOST)
+
 schemes:
   Mirroring:
     build:
       targets:
         Mirroring: all
+        MirroringTests: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        MirroringTests: all
     archive:
       config: Release
