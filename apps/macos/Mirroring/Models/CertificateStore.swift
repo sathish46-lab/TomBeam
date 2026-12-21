@@ -7,7 +7,6 @@ import X509
 /// The Mac's P-256 key and self-signed certificate, kept in the Keychain.
 enum CertificateStore {
     private static let service = "com.mirroring.macos.identity"
-    private static let keyTag = "com.mirroring.macos.identity.key"
 
     private static let material: (key: P256.Signing.PrivateKey, der: Data)? = {
         do { return try loadOrCreate() }
