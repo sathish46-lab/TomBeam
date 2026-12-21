@@ -31,6 +31,7 @@ final class PairingStoreTest: XCTestCase {
 
     func testLockoutAtFiveFailures() {
         let store = PairingStore()
+        let goodToken = store.generateToken()
         for i in 0..<4 {
             switch store.consumeToken("bad-token-\(i)") {
             case .accepted: XCTFail("Bad token should be rejected")
@@ -49,7 +50,6 @@ final class PairingStoreTest: XCTestCase {
             XCTAssertTrue(store.isLocked())
         }
 
-        let goodToken = store.generateToken()
         switch store.consumeToken(goodToken) {
         case .accepted: XCTFail("Should be rejected while locked")
         case .rejected(let reason, _):
