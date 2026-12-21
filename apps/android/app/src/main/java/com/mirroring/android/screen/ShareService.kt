@@ -40,6 +40,9 @@ class ShareService : Service() {
                 val myDeviceId = intent.getStringExtra(EXTRA_MY_DEVICE_ID) ?: return START_NOT_STICKY
                 val myDeviceName = intent.getStringExtra(EXTRA_MY_DEVICE_NAME) ?: return START_NOT_STICKY
 
+                // Start foreground FIRST before any blocking work (Android 14+ requirement)
+                startForeground(SHARE_NOTIFICATION_ID, buildSharingNotification())
+
                 ShareSession.start(
                     context = this,
                     mediaProjectionManager = mediaProjectionManager,
@@ -57,7 +60,6 @@ class ShareService : Service() {
                         stopSelf()
                     }
                 )
-                startForeground(SHARE_NOTIFICATION_ID, buildSharingNotification())
             }
             ACTION_STOP -> {
                 ShareSession.stop()
