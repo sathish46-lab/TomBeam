@@ -22,6 +22,7 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mirroring.android.discovery.DiscoveredService
@@ -129,6 +130,7 @@ fun MirroringApp() {
                     state = uiState,
                     onBack = { navController.popBackStack() },
                     onPrimaryAction = { navController.navigate("qr_scan") },
+                    onEnterCode = { navController.navigate("qr_scan_manual") },
                     onDone = {
                         pairViewModel.done()
                         navController.navigate("home") {
@@ -149,6 +151,22 @@ fun MirroringApp() {
                     },
                     onCompleted = { navController.popBackStack() },
                     onBack = { navController.popBackStack() },
+                    isManualEntry = false,
+                )
+            }
+            composable("qr_scan_manual") {
+                QrScanScreen(
+                    onResult = { payload ->
+                        payload.macDeviceId?.let { macDeviceId ->
+                            val service = services[macDeviceId]
+                            service?.let { s ->
+                                pairViewModel.pair(s.host, s.port, payload)
+                            }
+                        }
+                    },
+                    onCompleted = { navController.popBackStack() },
+                    onBack = { navController.popBackStack() },
+                    isManualEntry = true,
                 )
             }
             composable(

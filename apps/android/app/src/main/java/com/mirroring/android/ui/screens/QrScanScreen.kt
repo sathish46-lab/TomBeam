@@ -1,6 +1,7 @@
 package com.mirroring.android.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -13,8 +14,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,12 +25,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,6 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -51,6 +58,7 @@ import com.mirroring.android.R
 import com.mirroring.android.network.ProtocolParser
 import com.mirroring.android.network.QrPayload
 import com.mirroring.android.ui.components.LoadingMessage
+import com.mirroring.android.ui.components.SecondaryButton
 import com.mirroring.android.ui.components.ScreenScaffold
 import com.mirroring.android.ui.components.StateMessage
 import com.mirroring.android.ui.theme.LocalPalette
@@ -61,6 +69,7 @@ fun QrScanScreen(
     onCompleted: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    isManualEntry: Boolean = false,
 ) {
     val context = LocalContext.current
     val palette = LocalPalette.current
@@ -71,6 +80,8 @@ fun QrScanScreen(
     val denied = remember { mutableStateOf(false) }
     val invalid = remember { mutableStateOf(false) }
     val handled = remember { mutableStateOf(false) }
+    val manualEntry = remember { mutableStateOf(isManualEntry) }
+    val manualCode = remember { mutableStateOf("") }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { ok ->
@@ -85,12 +96,12 @@ fun QrScanScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (!granted.value) permissionLauncher.launch(Manifest.permission.CAMERA)
+        if (!manualEntry.value && !granted.value) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
     // Runs again when the user returns from system Settings.
     LifecycleResumeEffect(granted.value) {
-        if (hasCamera()) {
+        if (hasCamera() && !manualEntry.value) {
             granted.value = true
             denied.value = false
             scanner.decodeContinuous(object : BarcodeCallback {
@@ -117,7 +128,68 @@ fun QrScanScreen(
 
     ScreenScaffold(title = stringResource(R.string.pair_title), onBack = onBack) { padding ->
         Box(modifier = modifier.fillMaxSize().padding(padding)) {
-            if (denied.value) {
+            if (manualEntry.value) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.pair_manual_code_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.text,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    TextField(
+                        value = manualCode.value,
+                        onValueChange = { manualCode.value = it },
+                        label = { Text(text = stringResource(R.string.pair_manual_code_hint)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = {
+                            val payload = runCatching {
+                                ProtocolParser.parseQrPayload(manualCode.value)
+                            }.getOrNull()
+                            if (payload == null) {
+                                invalid.value = true
+                            } else {
+                                onResult(payload)
+                                onCompleted()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = stringResource(R.string.pair_manual_code_submit))
+                    }
+                    if (invalid.value) {
+                        Spacer(Modifier.height(16.dp))
+                        StateMessage(
+                            icon = Icons.Filled.Warning,
+                            iconTint = palette.errorText,
+                            title = stringResource(R.string.pair_error_invalid_title),
+                            body = stringResource(R.string.pair_error_invalid_body),
+                            primaryLabel = stringResource(R.string.pair_error_invalid_action),
+                            onPrimary = {
+                                invalid.value = false
+                            },
+                            phase = null,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    SecondaryButton(
+                        text = stringResource(R.string.pair_scan_action),
+                        onClick = {
+                            manualEntry.value = false
+                            invalid.value = false
+                            manualCode.value = ""
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else if (denied.value) {
                 StateMessage(
                     icon = Icons.Filled.Lock,
                     title = stringResource(R.string.pair_error_camera_title),

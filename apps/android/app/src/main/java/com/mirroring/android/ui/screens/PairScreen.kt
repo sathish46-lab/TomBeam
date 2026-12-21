@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.mirroring.android.R
 import com.mirroring.android.ui.components.LoadingMessage
 import com.mirroring.android.ui.components.PrimaryButton
+import com.mirroring.android.ui.components.SecondaryButton
 import com.mirroring.android.ui.components.ScreenScaffold
 import com.mirroring.android.ui.components.StateMessage
 import com.mirroring.android.ui.state.PairErrorKind
@@ -47,6 +48,7 @@ fun PairScreen(
     state: PairUiState,
     onBack: () -> Unit,
     onPrimaryAction: () -> Unit,
+    onEnterCode: () -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -65,6 +67,7 @@ fun PairScreen(
             when (state) {
                 PairUiState.Empty -> PairEmptyContent(
                     onScan = onPrimaryAction,
+                    onEnterCode = onEnterCode,
                     modifier = Modifier.widthIn(max = 400.dp),
                 )
 
@@ -109,6 +112,7 @@ fun PairScreen(
 @Composable
 private fun PairEmptyContent(
     onScan: () -> Unit,
+    onEnterCode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
@@ -168,11 +172,17 @@ private fun PairEmptyContent(
             }
         }
         Spacer(Modifier.height(24.dp))
-                PrimaryButton(
-                    text = stringResource(R.string.pair_scan_action),
-                    onClick = onScan,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        PrimaryButton(
+            text = stringResource(R.string.pair_scan_action),
+            onClick = onScan,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        SecondaryButton(
+            text = stringResource(R.string.pair_enter_code_action),
+            onClick = onEnterCode,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -221,6 +231,7 @@ private fun PairPreview(state: PairUiState, dark: Boolean = true) {
             state = state,
             onBack = {},
             onPrimaryAction = {},
+            onEnterCode = {},
             onDone = {},
         )
     }

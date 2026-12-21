@@ -159,6 +159,8 @@ Preflight network check: Mac `192.168.1.2`, Phone `192.168.1.3/24` — same subn
 - `screen/session/ShareSession.kt`: WebRTC PeerConnection with `HardwareVideoEncoderFactory` (H.264), MediaProjection capture via `MediaProjectionVideoCapturer`, session signaling (offer/answer/ICE) over paired wss
 - `screen/session/MediaProjectionVideoCapturer.kt`: Captures screen via MediaProjection + ImageReader, converts YUV frames to I420Buffer for WebRTC
 - `ui/screens/MirroringScreen.kt`: Sharing mode Empty/Loading/Connected/Error states, Start/Stop sharing buttons, privacy note, MediaProjection consent via system dialog
+- `ui/screens/PairScreen.kt`: Added "Enter code manually" button alongside "Scan QR code" — bypasses camera for manual QR payload entry
+- `ui/screens/QrScanScreen.kt`: Added manual code entry text field — user can paste/type the full QR payload JSON directly; parsed via `ProtocolParser.parseQrPayload()` and sent through the same real TLS pairing path
 - `ui/state/UiStates.kt`: Added `PairedShareInfo` data class, `DeviceStatus.Paired`
 
 ### macOS (receive Android video)
@@ -185,3 +187,10 @@ Preflight network check: Mac `192.168.1.2`, Phone `192.168.1.3/24` — same subn
 | P3-P10 | Pairing edge cases | PASS (unit) / NOT RUN (device) | Unit tests cover expired/reused/lockout; device tests blocked by phone disconnect |
 
 Phase 2 code is implemented and builds. Android capture+encode+signal pipeline complete. Mac receive pipeline connects, processes SDP offer/answer, generates ICE candidates, and renders via RTCMTLNSVideoView. End-to-end video streaming not yet verified on real devices. Nothing marked PASS that was not run. Stopping before Phase 3 as instructed.
+
+### Code-based pairing (manual entry)
+Android Pair screen now shows two options:
+- **"Scan QR code"** — opens camera to scan the Mac's QR code (requires camera permission)
+- **"Enter code manually"** — opens QrScanScreen with a text field where you can paste the full QR payload JSON from the Mac
+
+Both paths go through the exact same real TLS pairing path (`PairingViewModel.pair()` → `PinnedTlsClient` → `pair_request` → `pair_result`). Manual entry does not bypass any security — it still validates the certificate fingerprint and single-use token.

@@ -33,6 +33,13 @@
     <string name="pair_scan_frame">Point your camera at the QR code on your Mac</string>
     <string name="pair_scan_caption">The QR code is single-use and expires after 60 seconds.</string>
     <string name="pair_scan_action">Scan QR code</string>
+    <string name="pair_enter_code_action">Enter code manually</string>
+
+    <!-- Pair: manual code entry -->
+    <string name="pair_manual_code_title">Enter pairing code</string>
+    <string name="pair_manual_code_hint">Paste the QR code payload from your Mac</string>
+    <string name="pair_manual_code_submit">Pair</string>
+
     <string name="pair_loading_title">Checking camera access…</string>
     <string name="pair_loading_body">Mirroring needs the camera only to scan the pairing QR code.</string>
     <string name="pair_error_camera_title">Camera access is off</string>
