@@ -8,6 +8,12 @@ packages:
   WebRTC:
     url: https://github.com/stasel/WebRTC.git
     exactVersion: 150.0.0
+  Certificates:
+    url: https://github.com/apple/swift-certificates.git
+    from: 1.0.0
+  ASN1:
+    url: https://github.com/apple/swift-asn1.git
+    from: 1.0.0
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -23,6 +29,10 @@ targets:
     dependencies:
       - package: WebRTC
         product: WebRTC
+      - package: Certificates
+        product: X509
+      - package: ASN1
+        product: SwiftASN1
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mirroring.macos
@@ -54,7 +64,7 @@ targets:
           NSAllowsLocalNetworking: true
 
   MirroringTests:
-    type: bundle
+    type: bundle.unit-test
     platform: macOS
     sources:
       - path: MirroringTests
@@ -67,19 +77,18 @@ targets:
         DEVELOPMENT_TEAM: ""
         ENABLE_HARDENED_RUNTIME: NO
         GENERATE_INFOPLIST_FILE: YES
-        BUNDLE_LOADER: $(TEST_HOST)
 
 schemes:
   Mirroring:
     build:
       targets:
         Mirroring: all
-        MirroringTests: all
+        MirroringTests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        MirroringTests: all
+        - MirroringTests
     archive:
       config: Release

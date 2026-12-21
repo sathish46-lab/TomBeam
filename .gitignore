@@ -22,3 +22,6 @@ apps/android/local.properties
 *.jks
 *.keystore
 classes_zxing.jar
+
+build/
+.build/

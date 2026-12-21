@@ -2,7 +2,7 @@ import Foundation
 
 /// Strict parser for the v1 signaling envelope (shared/protocol/signaling-schema.json).
 /// Rejects unknown type, wrong version, missing device_id, and extra fields.
-enum SignalingError: Error {
+enum SignalingError: Error, Equatable {
     case invalidJSON, notAnObject, unknownType, wrongVersion, missingDeviceId, extraFields(String), missingField(String), wrongFieldType(String), invalidReason
 }
 
@@ -52,13 +52,6 @@ enum SignalingParser {
         guard let deviceId = json["device_id"] as? String, !deviceId.isEmpty else {
             throw SignalingError.missingDeviceId
         }
-        // Reject extra fields beyond the envelope.
-        let allowedEnvelope = Set(["type", "version", "device_id"])
-        let extraEnvelope = Set(json.keys).subtracting(allowedEnvelope)
-        if !extraEnvelope.isEmpty {
-            throw SignalingError.extraFields(extraEnvelope.sorted().description)
-        }
-
         switch type {
         case "pair_request":
             return try parsePairRequest(json)

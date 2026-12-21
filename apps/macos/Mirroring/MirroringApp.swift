@@ -19,6 +19,7 @@ struct MainWindowView: View {
         guard !serverStarted, let identity = CertificateStore.secIdentity else { return }
         let server = TLSServer()
         server.delegate = pairingViewModel
+        pairingViewModel.link(tlsServer: server)
         do {
             try server.start(on: 0, identity: identity, macDeviceId: CertificateStore.deviceId)
             self.tlsServer = server

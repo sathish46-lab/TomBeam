@@ -39,7 +39,7 @@ final class PairingStoreTest: XCTestCase {
             }
         }
         XCTAssertFalse(store.isLocked())
-        XCTAssertEqual(store.failureCount(), 4)
+        XCTAssertEqual(store.failureCount, 4)
 
         switch store.consumeToken("bad-token-5") {
         case .accepted: XCTFail("Should be locked after 5 failures")
@@ -65,7 +65,7 @@ final class PairingStoreTest: XCTestCase {
         XCTAssertTrue(store.isLocked())
         store.resetFailures()
         XCTAssertFalse(store.isLocked())
-        XCTAssertEqual(store.failureCount(), 0)
+        XCTAssertEqual(store.failureCount, 0)
     }
 
     func testPairedDeviceTracking() {

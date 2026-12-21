@@ -37,24 +37,28 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     /// connection. Runs on the main actor via the server callback.
     func consume(token: String, deviceId: String, deviceFingerprint: String, deviceName: String,
                  completion: @escaping (Bool, String?) -> Void = { _, _ in }) {
-        let outcome = store.consumeToken(token)
-        switch outcome {
+        switch store.consumeToken(token) {
         case .accepted:
-            store.addPairedDevice(deviceId: deviceId, name: deviceName, platform: "android", fingerprint: deviceFingerprint)
+            store.addPairedDevice(deviceId: deviceId, name: deviceName,
+                                  platform: "android", fingerprint: deviceFingerprint)
             tlsServer?.addPairedDeviceFingerprint(deviceFingerprint)
             DispatchQueue.main.async { [weak self] in
                 self?.onResult(success: true, reason: nil)
                 completion(true, nil)
             }
-        case .rejected(let reason, _):
+        case .rejected(let reason, let nowLocked):
+            let code: String
+            switch reason {
+            case .expired: code = "expired_token"
+            case .locked: code = "too_many_attempts"
+            case .unknown, .reused: code = "invalid_token"
+            }
             DispatchQueue.main.async { [weak self] in
-                let kind: MacPairErrorKind
-                switch reason {
-                case .expired, .reused, .locked: kind = .locked
-                case .unknown: kind = .creationFailed
+                if nowLocked {
+                    self?.tlsServer?.pairingCodeInactive()
+                    self?.onResult(success: false, reason: .locked)
                 }
-                self?.onResult(success: false, reason: kind)
-                completion(false, kind == .locked ? "too_many_attempts" : "invalid_token")
+                completion(false, nowLocked ? "too_many_attempts" : code)
             }
         }
     }
@@ -63,9 +67,27 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
         uiState = .loading
         let token = store.generateToken()
         let expiresAt = Date().addingTimeInterval(60)
-        activeCode = PairingCode(payload: token, expiresAt: expiresAt)
-        uiState = .active(PairingCode(payload: token, expiresAt: expiresAt))
+        let fields: [String: Any] = [
+            "v": 1,
+            "mac_device_id": CertificateStore.deviceId,
+            "fingerprint_sha256": CertificateStore.fingerprintHex,
+            "token": token,
+            "expires_at": ISO8601DateFormatter().string(from: expiresAt),
+        ]
+        guard !CertificateStore.fingerprintHex.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]),
+              let payload = String(data: data, encoding: .utf8) else {
+            uiState = .error(.creationFailed)
+            return
+        }
+        let code = PairingCode(payload: payload, expiresAt: expiresAt)
+        activeCode = code
+        uiState = .active(code)
         tlsServer?.pairingCodeBecameActive()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+            guard let self, self.activeCode?.payload == payload else { return }
+            self.done()
+        }
     }
 
     func newCode() {
