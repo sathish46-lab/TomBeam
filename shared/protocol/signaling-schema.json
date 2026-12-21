@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mirroring.local/schema/signaling-v1.json",
+  "title": "Mirroring signaling message (version 1)",
+  "description": "JSON over WebSocket (wss) signaling between the Android client and the macOS server. Pairing is QR only: the QR carries the Mac certificate fingerprint and a one-time token. Every message has type, version and device_id; session messages add session_id.",
+  "$ref": "#/$defs/message",
+  "$defs": {
+    "device_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Stable per-install device identifier (for example a UUID)."
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "fingerprint_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hex SHA-256 fingerprint of a DER-encoded X.509 certificate."
+    },
+    "direction": {
+      "type": "string",
+      "enum": ["android_to_mac", "mac_to_android"]
+    },
+    "platform": {
+      "type": "string",
+      "enum": ["android", "macos"]
+    },
+    "device_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "sdp": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 131072,
+      "description": "Session Description Protocol text."
+    },
+    "version": {
+      "const": 1
+    },
+    "message": {
+      "oneOf": [
+        { "$ref": "#/$defs/device_announce" },
+        { "$ref": "#/$defs/pair_request" },
+        { "$ref": "#/$defs/pair_result" },
+        { "$ref": "#/$defs/session_offer" },
+        { "$ref": "#/$defs/session_answer" },
+        { "$ref": "#/$defs/ice_candidate" },
+        { "$ref": "#/$defs/session_started" },
+        { "$ref": "#/$defs/session_stopped" },
+        { "$ref": "#/$defs/connection_failed" }
+      ]
+    },
+    "qr_pairing_payload": {
+      "title": "QR pairing payload",
+      "description": "Out-of-band payload encoded in the QR code shown by the Mac. This is not a WebSocket message. The Android client verifies the TLS certificate against fingerprint_sha256 before sending pair_request with token.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "mac_device_id", "fingerprint_sha256", "token", "expires_at"],
+      "properties": {
+        "v": { "const": 1 },
+        "mac_device_id": { "$ref": "#/$defs/device_id" },
+        "fingerprint_sha256": { "$ref": "#/$defs/fingerprint_sha256" },
+        "token": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "description": "Single-use pairing token. Expires after 60 seconds."
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC time the token expires (at most 60 seconds after issue)."
+        }
+      }
+    },
+    "device_announce": {
+      "title": "device_announce",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "device_name", "platform", "app_version"],
+      "properties": {
+        "type": { "const": "device_announce" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "device_name": { "$ref": "#/$defs/device_name" },
+        "platform": { "$ref": "#/$defs/platform" },
+        "app_version": { "type": "string", "minLength": 1, "maxLength": 32 }
+      }
+    },
+    "pair_request": {
+      "title": "pair_request",
+      "description": "Sent by the Android client after scanning the Mac's QR code and verifying the TLS certificate fingerprint.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "device_name", "platform", "token", "device_cert_fingerprint"],
+      "properties": {
+        "type": { "const": "pair_request" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "device_name": { "$ref": "#/$defs/device_name" },
+        "platform": { "$ref": "#/$defs/platform" },
+        "token": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "description": "One-time token scanned from the Mac QR code."
+        },
+        "device_cert_fingerprint": {
+          "$ref": "#/$defs/fingerprint_sha256",
+          "description": "SHA-256 fingerprint of the Android device's certificate, registered as the paired device identity."
+        }
+      }
+    },
+    "pair_result": {
+      "title": "pair_result",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "success"],
+      "properties": {
+        "type": { "const": "pair_result" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "success": { "type": "boolean" },
+        "mac_name": { "$ref": "#/$defs/device_name" },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "invalid_token",
+            "expired_token",
+            "too_many_attempts",
+            "unpaired_device",
+            "invalid_request",
+            "internal_error"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "success": { "const": false } },
+            "required": ["success"]
+          },
+          "then": { "required": ["reason"] }
+        },
+        {
+          "if": {
+            "properties": { "success": { "const": true } },
+            "required": ["success"]
+          },
+          "then": { "required": ["mac_name"] }
+        }
+      ]
+    },
+    "session_offer": {
+      "title": "session_offer",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "session_id", "direction", "sdp"],
+      "properties": {
+        "type": { "const": "session_offer" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "direction": { "$ref": "#/$defs/direction" },
+        "sdp": { "$ref": "#/$defs/sdp" }
+      }
+    },
+    "session_answer": {
+      "title": "session_answer",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "session_id", "sdp"],
+      "properties": {
+        "type": { "const": "session_answer" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "sdp": { "$ref": "#/$defs/sdp" }
+      }
+    },
+    "ice_candidate": {
+      "title": "ice_candidate",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "session_id", "candidate", "sdp_mid", "sdp_mline_index"],
+      "properties": {
+        "type": { "const": "ice_candidate" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "candidate": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "sdp_mid": { "type": ["string", "null"] },
+        "sdp_mline_index": { "type": "integer", "minimum": 0 },
+        "username_fragment": { "type": ["string", "null"] }
+      }
+    },
+    "session_started": {
+      "title": "session_started",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "session_id", "direction"],
+      "properties": {
+        "type": { "const": "session_started" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "direction": { "$ref": "#/$defs/direction" }
+      }
+    },
+    "session_stopped": {
+      "title": "session_stopped",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "session_id", "reason"],
+      "properties": {
+        "type": { "const": "session_stopped" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "user_stopped",
+            "capture_stopped",
+            "permission_revoked",
+            "peer_disconnected",
+            "connection_lost",
+            "error"
+          ]
+        }
+      }
+    },
+    "connection_failed": {
+      "title": "connection_failed",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "session_id", "code", "message"],
+      "properties": {
+        "type": { "const": "connection_failed" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "code": {
+          "type": "string",
+          "enum": [
+            "peer_unreachable",
+            "ice_failed",
+            "negotiation_failed",
+            "timeout",
+            "capture_unavailable",
+            "permission_denied",
+            "protocol_error",
+            "internal_error"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    }
+  }
+}

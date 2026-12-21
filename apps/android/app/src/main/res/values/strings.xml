@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mirroring</string>
+    <string name="nav_back">Back</string>
+    <string name="top_bar_settings">Settings</string>
+    <string name="top_bar_mirroring_status">Mirroring status</string>
+    <string name="common_try_again">Try again</string>
+    <string name="common_done">Done</string>
+    <string name="common_open_settings">Open settings</string>
+
+    <!-- Home -->
+    <string name="home_title">Devices</string>
+    <string name="home_subtitle">Paired Macs on this Wi-Fi network.</string>
+    <string name="home_empty_title">No Macs paired yet</string>
+    <string name="home_empty_body">Pair your Mac to mirror screens over your Wi-Fi. Both devices need to be on the same Wi-Fi network.</string>
+    <string name="home_empty_action">Pair a Mac</string>
+    <string name="home_loading_title">Looking for your Mac…</string>
+    <string name="home_loading_body">Checking your Wi-Fi network for a paired Mac.</string>
+    <string name="home_error_title">Couldn\'t look for your Mac</string>
+    <string name="home_error_body">Check that Wi-Fi is on and both devices are on the same network, then try again.</string>
+    <string name="home_device_meta">Mac</string>
+    <string name="home_device_action">Start sharing</string>
+    <string name="status_online">Online</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_offline">Offline</string>
+
+    <!-- Pair (QR only) -->
+    <string name="pair_title">Pair your Mac</string>
+    <string name="pair_subtitle">On your Mac, open Mirroring › Pair. Then point your camera at the QR code shown there.</string>
+    <string name="pair_scan_frame">Point your camera at the QR code on your Mac</string>
+    <string name="pair_scan_caption">The QR code is single-use and expires after 60 seconds.</string>
+    <string name="pair_scan_action">Scan QR code</string>
+    <string name="pair_loading_title">Checking camera access…</string>
+    <string name="pair_loading_body">Mirroring needs the camera only to scan the pairing QR code.</string>
+    <string name="pair_error_camera_title">Camera access is off</string>
+    <string name="pair_error_camera_body">Allow camera access for Mirroring in system settings, then try again.</string>
+    <string name="pair_error_camera_action">Open settings</string>
+    <string name="pair_error_expired_title">That code expired</string>
+    <string name="pair_error_expired_body">Ask your Mac to show a new QR code, then scan it.</string>
+    <string name="pair_error_expired_action">Scan again</string>
+    <string name="pair_error_invalid_title">That code didn\'t work</string>
+    <string name="pair_error_invalid_body">Make sure you are scanning the QR code shown in Mirroring on your Mac, then try again.</string>
+    <string name="pair_error_invalid_action">Try again</string>
+    <string name="pair_error_locked_title">Pairing is locked</string>
+    <string name="pair_error_locked_body">Ask your Mac to show a new QR code, then scan it.</string>
+    <string name="pair_error_locked_action">Scan again</string>
+    <string name="pair_error_failed_title">Couldn\'t pair with that Mac</string>
+    <string name="pair_error_failed_body">Make sure both devices are on the same Wi-Fi network and try again.</string>
+    <string name="pair_error_failed_action">Try again</string>
+    <string name="pair_connected_title">Paired with %1$s</string>
+    <string name="pair_connected_body">This Mac is now listed on your Home screen.</string>
+
+    <!-- Mirroring: Android to Mac (phone shows sharing status) -->
+    <string name="mirroring_title">Mirroring</string>
+    <string name="mirroring_sharing_empty_title">Not sharing</string>
+    <string name="mirroring_sharing_empty_body">Choose a paired Mac on Home, then start sharing your screen.</string>
+    <string name="mirroring_sharing_empty_action">Go to Home</string>
+    <string name="mirroring_sharing_loading_title">Starting screen sharing…</string>
+    <string name="mirroring_sharing_loading_body">Approve the system screen-capture prompt to continue.</string>
+    <string name="mirroring_sharing_error_title">Couldn\'t share your screen</string>
+    <string name="mirroring_sharing_error_body">Screen sharing didn\'t start. Check that this Mac is online and try again.</string>
+    <string name="mirroring_sharing_denied_title">Screen sharing wasn\'t allowed</string>
+    <string name="mirroring_sharing_denied_body">Your screen is still private. Start again if you want to share.</string>
+    <string name="mirroring_sharing_badge">Sharing</string>
+    <string name="mirroring_sharing_title">Sharing your screen with %1$s</string>
+    <string name="mirroring_sharing_body">Your screen is visible on this Mac. A notification with Stop stays visible while you share.</string>
+    <string name="mirroring_privacy_note">Only video is shared. Touch, audio, clipboard and files stay on your phone.</string>
+    <string name="mirroring_stop_sharing">Stop sharing</string>
+
+    <!-- Mirroring: Mac to Android (phone shows video) -->
+    <string name="mirroring_viewing_empty_title">Not mirroring</string>
+    <string name="mirroring_viewing_empty_body">Choose a paired Mac on Home to start viewing its screen.</string>
+    <string name="mirroring_viewing_loading_title">Connecting to %1$s…</string>
+    <string name="mirroring_viewing_loading_body">Setting up a secure connection on your local network.</string>
+    <string name="mirroring_viewing_error_title">Couldn\'t start mirroring</string>
+    <string name="mirroring_viewing_error_body">The connection didn\'t start. Check that your Mac is online and try again.</string>
+    <string name="mirroring_viewing_label">From %1$s</string>
+    <string name="mirroring_viewing_stop">Stop</string>
+    <string name="overlay_fps">FPS</string>
+    <string name="overlay_bitrate">Bitrate</string>
+    <string name="overlay_rtt">RTT</string>
+    <string name="overlay_fps_value">%1$d</string>
+    <string name="overlay_bitrate_value">%1$.1f Mbps</string>
+    <string name="overlay_rtt_value">%1$d ms</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_appearance_title">Appearance</string>
+    <string name="settings_appearance_system">System</string>
+    <string name="settings_appearance_dark">Dark</string>
+    <string name="settings_appearance_light">Light</string>
+    <string name="settings_about_title">About</string>
+    <string name="settings_about_version">Version %1$s (%2$d)</string>
+    <string name="settings_about_note">LAN only. No accounts, no cloud, no internet relay.</string>
+</resources>

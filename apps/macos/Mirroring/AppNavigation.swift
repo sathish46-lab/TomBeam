@@ -1,0 +1,86 @@
+import SwiftUI
+
+enum Appearance: String, CaseIterable, Identifiable {
+    case system
+    case dark
+    case light
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system:
+            return "System"
+        case .dark:
+            return "Dark"
+        case .light:
+            return "Light"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system:
+            return nil
+        case .dark:
+            return .dark
+        case .light:
+            return .light
+        }
+    }
+}
+
+enum SidebarItem: String, CaseIterable, Identifiable {
+    case devices
+    case pair
+    case mirroring
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .devices:
+            return "Devices"
+        case .pair:
+            return "Pair"
+        case .mirroring:
+            return "Mirroring"
+        case .settings:
+            return "Settings"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .devices:
+            return "desktopcomputer"
+        case .pair:
+            return "qrcode"
+        case .mirroring:
+            return "play.rectangle"
+        case .settings:
+            return "gearshape"
+        }
+    }
+}
+
+/// Applies the persisted appearance setting and resolves the active palette.
+struct AppRoot<Content: View>: View {
+    @AppStorage("appearance") private var appearanceRaw = Appearance.system.rawValue
+    @Environment(\.colorScheme) private var systemScheme
+    private let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        let appearance = Appearance(rawValue: appearanceRaw) ?? .system
+        let scheme = appearance.colorScheme ?? systemScheme
+        let palette = scheme == .dark ? Tokens.dark : Tokens.light
+        content()
+            .environment(\.palette, palette)
+            .preferredColorScheme(appearance.colorScheme)
+    }
+}

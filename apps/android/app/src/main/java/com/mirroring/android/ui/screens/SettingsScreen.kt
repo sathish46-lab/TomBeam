@@ -1,0 +1,172 @@
+package com.mirroring.android.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.mirroring.android.Appearance
+import com.mirroring.android.BuildConfig
+import com.mirroring.android.R
+import com.mirroring.android.ui.components.ScreenScaffold
+import com.mirroring.android.ui.theme.LocalPalette
+import com.mirroring.android.ui.theme.MirroringTheme
+import com.mirroring.android.ui.theme.Tokens
+
+@Composable
+fun SettingsScreen(
+    appearance: Appearance,
+    onAppearanceChange: (Appearance) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPalette.current
+    ScreenScaffold(
+        title = stringResource(R.string.settings_title),
+        onBack = onBack,
+    ) { padding ->
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Tokens.ScreenPadding, vertical = 8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.settings_appearance_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.text,
+            )
+            Spacer(Modifier.height(12.dp))
+            AppearanceSelector(
+                appearance = appearance,
+                onAppearanceChange = onAppearanceChange,
+            )
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = stringResource(R.string.settings_about_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.text,
+            )
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(Tokens.Radius),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.outline),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.text,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.settings_about_version,
+                            BuildConfig.VERSION_NAME,
+                            BuildConfig.VERSION_CODE,
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.textSecondary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.settings_about_note),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.textSecondary,
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSelector(
+    appearance: Appearance,
+    onAppearanceChange: (Appearance) -> Unit,
+) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Tokens.Radius))
+            .border(1.dp, palette.outline, RoundedCornerShape(Tokens.Radius))
+            .background(palette.surface),
+    ) {
+        Appearance.entries.forEach { option ->
+            val selected = option == appearance
+            val label = stringResource(
+                when (option) {
+                    Appearance.System -> R.string.settings_appearance_system
+                    Appearance.Dark -> R.string.settings_appearance_dark
+                    Appearance.Light -> R.string.settings_appearance_light
+                },
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = Tokens.TouchTarget)
+                    .background(if (selected) palette.accent else Color.Transparent)
+                    .selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                        onClick = { onAppearanceChange(option) },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) palette.onAccent else palette.text,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsPreview(appearance: Appearance, dark: Boolean) {
+    MirroringTheme(darkTheme = dark) {
+        SettingsScreen(
+            appearance = appearance,
+            onAppearanceChange = {},
+            onBack = {},
+        )
+    }
+}
+
+@Preview(name = "Settings - Dark", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+private fun SettingsDarkPreview() = SettingsPreview(Appearance.Dark, dark = true)
+
+@Preview(name = "Settings - Light", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+private fun SettingsLightPreview() = SettingsPreview(Appearance.Light, dark = false)
