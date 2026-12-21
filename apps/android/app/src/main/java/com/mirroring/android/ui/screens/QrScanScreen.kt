@@ -7,19 +7,35 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -124,6 +140,16 @@ fun QrScanScreen(
                 )
             } else {
                 AndroidView(factory = { scanner }, modifier = Modifier.fillMaxSize())
+                ScanOverlay(palette.accent, Modifier.align(Alignment.Center))
+                Text(
+                    text = "Point at the QR on your Mac",
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 24.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
                 if (invalid.value) {
                     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)) {
                         StateMessage(
@@ -143,5 +169,25 @@ fun QrScanScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ScanOverlay(color: Color, modifier: Modifier = Modifier) {
+    val line by rememberInfiniteTransition(label = "scan").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Reverse),
+        label = "scanLine",
+    )
+    Box(modifier.size(260.dp).border(3.dp, color, RoundedCornerShape(12.dp))) {
+        Box(
+            Modifier
+                .offset(y = 8.dp + 242.dp * line)
+                .padding(horizontal = 8.dp)
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(color)
+        )
     }
 }
