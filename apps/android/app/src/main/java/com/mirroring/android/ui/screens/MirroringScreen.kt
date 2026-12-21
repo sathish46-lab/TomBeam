@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
@@ -28,6 +27,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -48,6 +50,7 @@ import com.mirroring.android.domain.PairingViewModel
 import com.mirroring.android.screen.ShareService
 import com.mirroring.android.ui.components.LoadingMessage
 import com.mirroring.android.ui.components.PrimaryButton
+import com.mirroring.android.ui.components.SecondaryButton
 import com.mirroring.android.ui.components.ScreenScaffold
 import com.mirroring.android.ui.components.StateMessage
 import com.mirroring.android.ui.components.StatusBadge
@@ -73,27 +76,38 @@ fun MirroringScreen(
     sharingDevice: PairedShareInfo? = null,
     pairViewModel: PairingViewModel? = null,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val palette = LocalPalette.current
 
     var isSharing by remember { mutableStateOf(false) }
 
-    fun startShareService(data: Intent) {
-        val device = sharingDevice ?: return
-
-        val serviceIntent = Intent(context, ShareService::class.java).apply {
-            action = ShareService.ACTION_START
-            putExtra(ShareService.EXTRA_RESULT_CODE, Activity.RESULT_OK)
-            putExtra(ShareService.EXTRA_RESULT_DATA, data)
-            putExtra(ShareService.EXTRA_PINNED_FINGERPRINT, device.fingerprint)
-            putExtra(ShareService.EXTRA_HOST, device.host)
-            putExtra(ShareService.EXTRA_PORT, device.port)
-            putExtra(ShareService.EXTRA_MAC_DEVICE_ID, device.macDeviceId)
-            putExtra(ShareService.EXTRA_MY_DEVICE_ID, pairViewModel?.getMyDeviceId() ?: "")
-            putExtra(ShareService.EXTRA_MY_DEVICE_NAME, pairViewModel?.getMyDeviceName() ?: "")
+    val captureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.let { data ->
+                val serviceIntent = Intent(context, ShareService::class.java).apply {
+                    action = ShareService.ACTION_START
+                    putExtra(ShareService.EXTRA_RESULT_CODE, result.resultCode)
+                    putExtra(ShareService.EXTRA_RESULT_DATA, data)
+                    putExtra(ShareService.EXTRA_PINNED_FINGERPRINT, sharingDevice?.fingerprint ?: "")
+                    putExtra(ShareService.EXTRA_HOST, sharingDevice?.host ?: "")
+                    putExtra(ShareService.EXTRA_PORT, sharingDevice?.port ?: 0)
+                    putExtra(ShareService.EXTRA_MAC_DEVICE_ID, sharingDevice?.macDeviceId ?: "")
+                    putExtra(ShareService.EXTRA_MY_DEVICE_ID, pairViewModel?.getMyDeviceId() ?: "")
+                    putExtra(ShareService.EXTRA_MY_DEVICE_NAME, pairViewModel?.getMyDeviceName() ?: "")
+                }
+                context.startForegroundService(serviceIntent)
+                isSharing = true
+            }
         }
-        context.startForegroundService(serviceIntent)
-        isSharing = true
+    }
+
+    fun startSharing() {
+        val device = sharingDevice ?: return
+        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+        val intent = mgr.createScreenCaptureIntent()
+        captureLauncher.launch(intent)
     }
 
     fun stopSharing() {
@@ -102,17 +116,6 @@ fun MirroringScreen(
         }
         context.stopService(serviceIntent)
         isSharing = false
-    }
-
-    // Screen capture consent via system dialog
-    val captureLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.let { data ->
-                startShareService(data)
-            }
-        }
     }
 
     ScreenScaffold(
@@ -158,14 +161,21 @@ fun MirroringScreen(
                                 )
                                 Spacer(Modifier.height(24.dp))
                                 PrimaryButton(
-                                    text = stringResource(R.string.mirroring_start_sharing),
+                                    text = stringResource(R.string.pair_scan_action),
+                                    onClick = { startSharing() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                OutlinedButton(
                                     onClick = {
                                         val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
                                         val intent = mgr.createScreenCaptureIntent()
                                         captureLauncher.launch(intent)
                                     },
                                     modifier = Modifier.fillMaxWidth(),
-                                )
+                                ) {
+                                    Text(text = stringResource(R.string.pair_enter_code_action))
+                                }
                             }
                         } else {
                             StateMessage(
@@ -337,7 +347,7 @@ private fun SharingConnectedContent(
             )
         } else {
             PrimaryButton(
-                text = stringResource(R.string.mirroring_start_sharing),
+                text = stringResource(R.string.pair_scan_action),
                 onClick = onStartSharing,
                 modifier = Modifier.fillMaxWidth(),
             )

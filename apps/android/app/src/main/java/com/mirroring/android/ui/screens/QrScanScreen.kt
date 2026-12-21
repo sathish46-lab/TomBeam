@@ -2,6 +2,7 @@ package com.mirroring.android.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -81,12 +82,30 @@ fun QrScanScreen(
     val invalid = remember { mutableStateOf(false) }
     val handled = remember { mutableStateOf(false) }
     val manualEntry = remember { mutableStateOf(isManualEntry) }
-    val manualCode = remember { mutableStateOf("") }
+    val manualToken = remember { mutableStateOf("") }
+    val manualFingerprint = remember { mutableStateOf("") }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { ok ->
         granted.value = ok
         denied.value = !ok
+    }
+
+    // MediaProjection capture consent launcher (Android 14+ requires explicit user consent)
+    val captureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.let { data ->
+                val serviceIntent = Intent(context, com.mirroring.android.screen.ShareService::class.java).apply {
+                    action = com.mirroring.android.screen.ShareService.ACTION_START
+                    putExtra(com.mirroring.android.screen.ShareService.EXTRA_RESULT_CODE, result.resultCode)
+                    putExtra(com.mirroring.android.screen.ShareService.EXTRA_RESULT_DATA, data)
+                }
+                context.startForegroundService(serviceIntent)
+                onCompleted()
+            }
+        }
     }
 
     val scanner = remember {
@@ -141,20 +160,37 @@ fun QrScanScreen(
                     )
                     Spacer(Modifier.height(16.dp))
                     TextField(
-                        value = manualCode.value,
-                        onValueChange = { manualCode.value = it },
-                        label = { Text(text = stringResource(R.string.pair_manual_code_hint)) },
+                        value = manualToken.value,
+                        onValueChange = { value -> manualToken.value = value },
+                        label = { Text(text = stringResource(R.string.pair_manual_token_hint)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    TextField(
+                        value = manualFingerprint.value,
+                        onValueChange = { value -> manualFingerprint.value = value },
+                        label = { Text(text = stringResource(R.string.pair_manual_fingerprint_hint)) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(16.dp))
                     Button(
                         onClick = {
-                            val payload = runCatching {
-                                ProtocolParser.parseQrPayload(manualCode.value)
-                            }.getOrNull()
-                            if (payload == null) {
+                            val token = manualToken.value.trim()
+                            val fingerprint = manualFingerprint.value.trim()
+                            if (token.isEmpty() || fingerprint.isEmpty()) {
                                 invalid.value = true
                             } else {
+                                val macDeviceId = fingerprint.take(32)
+                                val expiresAt = java.time.Instant.now()
+                                    .plusSeconds(60)
+                                    .toString()
+                                val payload = QrPayload(
+                                    v = 1,
+                                    macDeviceId = macDeviceId,
+                                    fingerprintSha256 = fingerprint,
+                                    token = token,
+                                    expiresAt = expiresAt,
+                                )
                                 onResult(payload)
                                 onCompleted()
                             }
@@ -184,7 +220,8 @@ fun QrScanScreen(
                         onClick = {
                             manualEntry.value = false
                             invalid.value = false
-                            manualCode.value = ""
+                            manualToken.value = ""
+                            manualFingerprint.value = ""
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )

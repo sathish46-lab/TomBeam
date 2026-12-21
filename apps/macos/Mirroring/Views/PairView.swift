@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import Foundation
 import SwiftUI
 
 struct PairView: View {
@@ -71,6 +72,22 @@ private struct PairingCodeCard: View {
     let onNewCode: () -> Void
     @Environment(\.palette) private var palette
 
+    private var pairingToken: String {
+        guard let data = code.payload.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ""
+        }
+        return json["token"] as? String ?? ""
+    }
+
+    private var pairingFingerprint: String {
+        guard let data = code.payload.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ""
+        }
+        return json["fingerprint_sha256"] as? String ?? ""
+    }
+
     var body: some View {
         SurfaceCard {
             VStack(spacing: 16) {
@@ -81,6 +98,36 @@ private struct PairingCodeCard: View {
                     Text(remaining > 0 ? "Expires in \(remaining) s" : "Code expired")
                         .font(.mirroringCaption.monospacedDigit())
                         .foregroundStyle(remaining > 0 ? palette.textSecondary : palette.errorText)
+                }
+                VStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Pairing token")
+                            .font(.mirroringCaption)
+                            .foregroundStyle(palette.textSecondary)
+                        Text(pairingToken)
+                            .font(.mirroringCaption.monospacedDigit())
+                            .foregroundStyle(palette.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(palette.surfaceRaised)
+                            .clipShape(RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous))
+                            .textSelection(.enabled)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Certificate fingerprint")
+                            .font(.mirroringCaption)
+                            .foregroundStyle(palette.textSecondary)
+                        Text(pairingFingerprint)
+                            .font(.mirroringCaption.monospacedDigit())
+                            .foregroundStyle(palette.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(palette.surfaceRaised)
+                            .clipShape(RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous))
+                            .textSelection(.enabled)
+                    }
                 }
                 PrimaryButton(title: "New code", action: onNewCode)
             }

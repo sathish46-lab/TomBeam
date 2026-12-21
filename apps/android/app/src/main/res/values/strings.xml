@@ -37,7 +37,8 @@
 
     <!-- Pair: manual code entry -->
     <string name="pair_manual_code_title">Enter pairing code</string>
-    <string name="pair_manual_code_hint">Paste the QR code payload from your Mac</string>
+    <string name="pair_manual_token_hint">Pairing token (from Mac)</string>
+    <string name="pair_manual_fingerprint_hint">Certificate fingerprint (from Mac)</string>
     <string name="pair_manual_code_submit">Pair</string>
 
     <string name="pair_loading_title">Checking camera access…</string>

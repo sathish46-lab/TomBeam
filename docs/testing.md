@@ -174,8 +174,9 @@ Preflight network check: Mac `192.168.1.2`, Phone `192.168.1.3/24` — same subn
 
 ### Not yet implemented (Phase 2 placeholders)
 - **Debug overlay**: UI component exists (`DebugOverlayView`) but no live FPS/bitrate/RTT values from a WebRTC session.
-- **Real-device video test**: Phone not connected during this session; end-to-end video streaming not tested. Mac receive pipeline connects and processes SDP but video rendering not yet verified end-to-end.
+- **Real-device video test**: Phone connected at `192.168.1.3`; end-to-end video streaming not yet tested. Mac receive pipeline connects, processes SDP offer/answer, generates ICE candidates, renders via RTCMTLNSVideoView.
 - **Android capture consent**: Uses `rememberLauncherForActivityResult` to trigger system MediaProjection dialog; actual consent grant not yet verified end-to-end.
+- **Android MediaProjection permission**: `CAPTURE_VIDEO_OUTPUT` permission added to AndroidManifest.xml; `startForeground()` now called only after user grants MediaProjection consent via system dialog (fixes `ForegroundServiceStartNotAllowedException` crash).
 
 ### Test results
 | # | Test | Result | Evidence |
