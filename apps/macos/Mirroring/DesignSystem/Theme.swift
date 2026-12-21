@@ -13,20 +13,29 @@ struct PrimaryButton: View {
     let title: String
     var expandsHorizontally: Bool = true
     let action: () -> Void
+    var phase: String? = nil
     @Environment(\.palette) private var palette
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.mirroringLabel)
-                .multilineTextAlignment(.center)
-                .frame(
-                    maxWidth: expandsHorizontally ? .infinity : nil,
-                    minHeight: Tokens.buttonMinHeight
-                )
-                .padding(.horizontal, expandsHorizontally ? 24 : 16)
+        VStack(alignment: .center, spacing: 0) {
+            Button(action: action) {
+                Text(title)
+                    .font(.mirroringLabel)
+                    .multilineTextAlignment(.center)
+                    .frame(
+                        maxWidth: expandsHorizontally ? .infinity : nil,
+                        minHeight: Tokens.buttonMinHeight
+                    )
+                    .padding(.horizontal, expandsHorizontally ? 24 : 16)
+            }
+            .buttonStyle(MirroringPrimaryButtonStyle(palette: palette))
+            .disabled(phase != nil)
+            .opacity(phase == nil ? 1.0 : 0.5)
+            if let phase {
+                PhaseNoticeView(text: "Available in \(phase)")
+            }
         }
-        .buttonStyle(MirroringPrimaryButtonStyle(palette: palette))
+        .frame(maxWidth: expandsHorizontally ? .infinity : nil)
     }
 }
 
@@ -48,20 +57,29 @@ struct SecondaryButton: View {
     let title: String
     var expandsHorizontally: Bool = true
     let action: () -> Void
+    var phase: String? = nil
     @Environment(\.palette) private var palette
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.mirroringLabel)
-                .multilineTextAlignment(.center)
-                .frame(
-                    maxWidth: expandsHorizontally ? .infinity : nil,
-                    minHeight: Tokens.touchTarget
-                )
-                .padding(.horizontal, expandsHorizontally ? 24 : 12)
+        VStack(alignment: .center, spacing: 0) {
+            Button(action: action) {
+                Text(title)
+                    .font(.mirroringLabel)
+                    .multilineTextAlignment(.center)
+                    .frame(
+                        maxWidth: expandsHorizontally ? .infinity : nil,
+                        minHeight: Tokens.touchTarget
+                    )
+                    .padding(.horizontal, expandsHorizontally ? 24 : 12)
+            }
+            .buttonStyle(MirroringSecondaryButtonStyle(palette: palette))
+            .disabled(phase != nil)
+            .opacity(phase == nil ? 1.0 : 0.5)
+            if let phase {
+                PhaseNoticeView(text: "Available in \(phase)")
+            }
         }
-        .buttonStyle(MirroringSecondaryButtonStyle(palette: palette))
+        .frame(maxWidth: expandsHorizontally ? .infinity : nil)
     }
 }
 

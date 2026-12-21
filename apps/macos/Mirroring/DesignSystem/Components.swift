@@ -66,6 +66,7 @@ struct StateMessageView: View {
     var primaryTitle: String? = nil
     var primaryAction: (() -> Void)? = nil
     var footnote: String? = nil
+    var phase: String? = nil
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -91,7 +92,7 @@ struct StateMessageView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 8)
             if let primaryTitle, let primaryAction {
-                PrimaryButton(title: primaryTitle, action: primaryAction)
+                PrimaryButton(title: primaryTitle, action: primaryAction, phase: phase)
                     .padding(.top, 24)
             }
             if let footnote {
@@ -190,6 +191,7 @@ struct DeviceCardView: View {
     let statusTone: StatusTone
     let actionTitle: String
     let action: () -> Void
+    var phase: String? = nil
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -218,7 +220,8 @@ struct DeviceCardView: View {
             SecondaryButton(
                 title: actionTitle,
                 expandsHorizontally: false,
-                action: action
+                action: action,
+                phase: phase
             )
         }
         .padding(Tokens.cardPadding)
@@ -297,5 +300,19 @@ struct VideoSurfaceView: View {
                         .strokeBorder(palette.outline, lineWidth: 1)
                 }
             }
+    }
+}
+
+struct PhaseNoticeView: View {
+    let text: String
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Text(text)
+            .font(.mirroringCaption)
+            .foregroundStyle(palette.textSecondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 8)
     }
 }

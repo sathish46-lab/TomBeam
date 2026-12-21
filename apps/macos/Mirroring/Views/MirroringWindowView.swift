@@ -18,8 +18,11 @@ struct MirroringWindowView: View {
         .background(background)
         .overlay(alignment: .bottom) {
             if controlsVisible, isConnected {
-                controls
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                VStack(spacing: 8) {
+                    controls
+                    PhaseNoticeView(text: "Available in Phase 2/3")
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .onHover { hovering in
@@ -86,13 +89,13 @@ struct MirroringWindowView: View {
 
     private var controls: some View {
         HStack(spacing: 6) {
-            controlButton(title: "Stop", systemImage: "stop.fill") {
+            controlButton(title: "Stop", systemImage: "stop.fill", phase: "Phase 2/3") {
                 onStop()
             }
-            controlButton(title: "Fit", systemImage: "arrow.up.left.and.arrow.down.right") {
+            controlButton(title: "Fit", systemImage: "arrow.up.left.and.arrow.down.right", phase: "Phase 2/3") {
                 fitWindow()
             }
-            controlButton(title: showStats ? "Hide stats" : "Stats", systemImage: "chart.bar.fill") {
+            controlButton(title: showStats ? "Hide stats" : "Stats", systemImage: "chart.bar.fill", phase: "Phase 2/3") {
                 showStats.toggle()
             }
         }
@@ -107,6 +110,7 @@ struct MirroringWindowView: View {
     private func controlButton(
         title: String,
         systemImage: String,
+        phase: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -118,6 +122,8 @@ struct MirroringWindowView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(phase != nil)
+        .opacity(phase == nil ? 1.0 : 0.5)
     }
 
     private func fitWindow() {

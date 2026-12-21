@@ -23,7 +23,8 @@ struct MirroringView: View {
                 title: "Not sharing",
                 message: "Choose a paired phone to share this Mac's screen. You'll see the Screen Recording permission state here.",
                 primaryTitle: "Open video window",
-                primaryAction: onOpenMirroringWindow
+                primaryAction: onOpenMirroringWindow,
+                phase: "Phase 2/3"
             )
         case .loading:
             LoadingStateView(
@@ -37,7 +38,8 @@ struct MirroringView: View {
                 message: "Screen sharing didn't start. Check that your phone is online and try again.",
                 iconColor: palette.errorText,
                 primaryTitle: "Try again",
-                primaryAction: onRetry
+                primaryAction: onRetry,
+                phase: "Phase 2/3"
             )
         case .error(.screenRecordingDenied):
             screenRecordingDeniedView
@@ -62,7 +64,8 @@ struct MirroringView: View {
                 message: "The phone's screen opens in its own window and keeps the phone's aspect ratio.",
                 iconColor: palette.success,
                 primaryTitle: "Show mirroring window",
-                primaryAction: onOpenMirroringWindow
+                primaryAction: onOpenMirroringWindow,
+                phase: "Phase 2/3"
             )
         }
     }
@@ -92,7 +95,7 @@ struct MirroringView: View {
                     permissionBadge(for: session.recordingPermission)
                 }
             }
-            PrimaryButton(title: "Stop sharing", action: onStop)
+            PrimaryButton(title: "Stop sharing", action: onStop, phase: "Phase 2/3")
         }
         .frame(maxWidth: 420)
     }

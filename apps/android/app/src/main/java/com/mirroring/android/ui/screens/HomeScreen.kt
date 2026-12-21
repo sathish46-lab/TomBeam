@@ -103,6 +103,7 @@ fun HomeScreen(
                         body = stringResource(R.string.home_empty_body),
                         primaryLabel = stringResource(R.string.home_empty_action),
                         onPrimary = onPair,
+                        phase = "Phase 1",
                         modifier = Modifier.widthIn(max = 360.dp),
                     )
 
@@ -119,6 +120,7 @@ fun HomeScreen(
                         body = stringResource(R.string.home_error_body),
                         primaryLabel = stringResource(R.string.common_try_again),
                         onPrimary = onRetry,
+                        phase = "Phase 1",
                         modifier = Modifier.widthIn(max = 360.dp),
                     )
 
@@ -143,11 +145,12 @@ private fun ConnectedDevices(
             icon = Icons.Filled.Phone,
             title = stringResource(R.string.home_empty_title),
             body = stringResource(R.string.home_empty_body),
-            primaryLabel = stringResource(R.string.home_empty_action),
-            onPrimary = {},
-            modifier = Modifier.widthIn(max = 360.dp),
-        )
-        return
+                        primaryLabel = stringResource(R.string.home_empty_action),
+                        onPrimary = {},
+                        phase = "Phase 1",
+                        modifier = Modifier.widthIn(max = 360.dp),
+                    )
+                    return
     }
     Column(
         modifier = Modifier
@@ -169,6 +172,7 @@ private fun ConnectedDevices(
                 statusTone = tone,
                 actionLabel = stringResource(R.string.home_device_action),
                 onAction = { onStartSharing(device) },
+                phase = "Phase 2",
             )
         }
         Spacer(Modifier.height(8.dp))

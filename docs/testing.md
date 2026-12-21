@@ -35,6 +35,7 @@ Environment:
 | 14 | B | Mac Pair active QR card, Mirroring hover controls, fit action, and aspect lock | NOT RUN | Implemented and compiles; active QA states are preview-only and no live mirroring session exists yet. |
 | 15 | B | Mac Screen Recording settings deep link | NOT RUN | Implemented; not invoked because it would open System Settings. |
 | 16 | B | Android screen layouts, colors, bottom bar, and previews visually verified | NOT RUN | No emulator/device and preview canvases were not opened. |
+| 17 | B | Unbuilt features are disabled with phase notices | NOT RUN (build verified) | Pairing, discovery, screen sharing, video window, and Stop buttons are disabled with “Available in Phase 1” or “Available in Phase 2/3”. Source and `./build.sh` verified; runtime visual confirmation was not performed. |
 
 ## Function results
 

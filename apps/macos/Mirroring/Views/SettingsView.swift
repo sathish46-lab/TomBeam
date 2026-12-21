@@ -27,11 +27,10 @@ struct SettingsView: View {
 
             Section("Permissions") {
                 HStack(spacing: 12) {
-                    Label(
-                        screenRecordingAllowed ? "Allowed" : "Off",
-                        systemImage: screenRecordingAllowed ? "checkmark.circle.fill" : "xmark.circle"
-                    )
-                    .foregroundStyle(screenRecordingAllowed ? palette.successText : palette.errorText)
+                    Text("Screen Recording")
+                        .foregroundStyle(palette.textSecondary)
+                    Text(screenRecordingAllowed ? "Allowed" : "Off")
+                        .foregroundStyle(screenRecordingAllowed ? palette.successText : palette.errorText)
                     Spacer(minLength: 8)
                     Button("Open Settings") {
                         PrivacySettings.openScreenRecording()

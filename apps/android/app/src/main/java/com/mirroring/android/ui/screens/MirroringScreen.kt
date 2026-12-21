@@ -139,6 +139,7 @@ fun MirroringScreen(
                         body = stringResource(bodyRes),
                         primaryLabel = stringResource(R.string.common_try_again),
                         onPrimary = onRetry,
+                        phase = "Phase 2/3",
                         modifier = Modifier.widthIn(max = 360.dp),
                     )
                 }
@@ -218,11 +219,12 @@ private fun SharingConnectedContent(
             )
         }
         Spacer(Modifier.weight(1f))
-        PrimaryButton(
-            text = stringResource(R.string.mirroring_stop_sharing),
-            onClick = onStop,
-            modifier = Modifier.fillMaxWidth(),
-        )
+            PrimaryButton(
+                text = stringResource(R.string.mirroring_stop_sharing),
+                onClick = onStop,
+                modifier = Modifier.fillMaxWidth(),
+                phase = "Phase 2/3",
+            )
         Spacer(Modifier.height(16.dp))
     }
 }
@@ -251,6 +253,7 @@ private fun ViewingConnectedContent(
             text = stringResource(R.string.mirroring_viewing_stop),
             onClick = onStop,
             modifier = Modifier.fillMaxWidth(),
+            phase = "Phase 2/3",
         )
         Spacer(Modifier.height(16.dp))
     }

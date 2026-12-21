@@ -34,7 +34,8 @@ struct HomeView: View {
                 title: "No devices yet",
                 message: "Pair your Android phone to start mirroring. Both devices need to be on the same Wi-Fi network.",
                 primaryTitle: "Pair a device",
-                primaryAction: onPair
+                primaryAction: onPair,
+                phase: "Phase 1"
             )
         case .loading:
             LoadingStateView(
@@ -48,7 +49,8 @@ struct HomeView: View {
                 message: "Local network access may be off. Allow Mirroring in System Settings › Privacy & Security › Local Network, then try again.",
                 iconColor: palette.errorText,
                 primaryTitle: "Try again",
-                primaryAction: onRetry
+                primaryAction: onRetry,
+                phase: "Phase 1"
             )
         case .connected(let devices):
             connectedContent(devices: devices)
@@ -73,8 +75,9 @@ struct HomeView: View {
                         meta: "Android phone",
                         statusLabel: statusLabel(for: device.status),
                         statusTone: device.status == .offline ? .neutral : .success,
-                        actionTitle: "Open window",
-                        action: onOpenMirroringWindow
+                        actionTitle: "Open mirroring window",
+                        action: onOpenMirroringWindow,
+                        phase: "Phase 2"
                     )
                 }
             }

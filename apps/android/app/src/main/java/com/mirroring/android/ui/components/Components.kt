@@ -65,26 +65,38 @@ fun PrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    phase: String? = null,
 ) {
     val palette = LocalPalette.current
-    Button(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = Tokens.ButtonMinHeight),
-        enabled = enabled,
-        shape = RoundedCornerShape(Tokens.Radius),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = palette.accent,
-            contentColor = palette.onAccent,
-            disabledContainerColor = palette.surfaceRaised,
-            disabledContentColor = palette.textSecondary,
-        ),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-            textAlign = TextAlign.Center,
-        )
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Button(
+            onClick = onClick,
+            modifier = modifier.heightIn(min = Tokens.ButtonMinHeight),
+            enabled = enabled && phase == null,
+            shape = RoundedCornerShape(Tokens.Radius),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.accent,
+                contentColor = palette.onAccent,
+                disabledContainerColor = palette.surfaceRaised,
+                disabledContentColor = palette.textSecondary,
+            ),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (phase != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Available in $phase",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -94,21 +106,33 @@ fun SecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    phase: String? = null,
 ) {
     val palette = LocalPalette.current
-    OutlinedButton(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = Tokens.TouchTarget),
-        enabled = enabled,
-        shape = RoundedCornerShape(Tokens.Radius),
-        border = BorderStroke(1.dp, palette.outline),
-        colors = ButtonDefaults.outlinedButtonColors(
-            contentColor = palette.text,
-            disabledContentColor = palette.textSecondary,
-        ),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-    ) {
-        Text(text = text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        OutlinedButton(
+            onClick = onClick,
+            modifier = modifier.heightIn(min = Tokens.TouchTarget),
+            enabled = enabled && phase == null,
+            shape = RoundedCornerShape(Tokens.Radius),
+            border = BorderStroke(1.dp, palette.outline),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = palette.text,
+                disabledContentColor = palette.textSecondary,
+            ),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+        ) {
+            Text(text = text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+        }
+        if (phase != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Available in $phase",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -123,6 +147,7 @@ fun StateMessage(
     onPrimary: (() -> Unit)? = null,
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
+    phase: String? = null,
 ) {
     val palette = LocalPalette.current
     Column(
@@ -161,6 +186,7 @@ fun StateMessage(
                 text = primaryLabel,
                 onClick = onPrimary,
                 modifier = Modifier.fillMaxWidth(),
+                phase = phase,
             )
         }
         if (secondaryLabel != null && onSecondary != null) {
@@ -256,6 +282,7 @@ fun DeviceCard(
     actionLabel: String,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
+    phase: String? = null,
 ) {
     val palette = LocalPalette.current
     Surface(
@@ -292,6 +319,7 @@ fun DeviceCard(
                 text = actionLabel,
                 onClick = onAction,
                 modifier = Modifier.fillMaxWidth(),
+                phase = phase,
             )
         }
     }

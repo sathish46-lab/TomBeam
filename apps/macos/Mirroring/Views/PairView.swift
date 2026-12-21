@@ -26,7 +26,8 @@ struct PairView: View {
                 message: "Show a QR code on this Mac, then scan it with the Mirroring app on your Android phone. The code works once and expires after 60 seconds.",
                 primaryTitle: "Generate pairing code",
                 primaryAction: onGenerate,
-                footnote: "The code contains this Mac's certificate fingerprint and a one-time token."
+                footnote: "The code contains this Mac's certificate fingerprint and a one-time token.",
+                phase: "Phase 1"
             )
         case .loading:
             LoadingStateView(
@@ -42,7 +43,8 @@ struct PairView: View {
                 message: "Pairing isn't available right now. Try again.",
                 iconColor: palette.errorText,
                 primaryTitle: "Try again",
-                primaryAction: onRetry
+                primaryAction: onRetry,
+                phase: "Phase 1"
             )
         case .error(.locked):
             StateMessageView(
@@ -51,7 +53,8 @@ struct PairView: View {
                 message: "Pairing is paused. Generate a new code to try again.",
                 iconColor: palette.errorText,
                 primaryTitle: "Generate a new code",
-                primaryAction: onGenerate
+                primaryAction: onGenerate,
+                phase: "Phase 1"
             )
         case .connected:
             StateMessageView(
@@ -60,7 +63,8 @@ struct PairView: View {
                 message: "You can now mirror with this phone over your local network.",
                 iconColor: palette.success,
                 primaryTitle: "Done",
-                primaryAction: onDone
+                primaryAction: onDone,
+                phase: "Phase 1"
             )
         }
     }
@@ -82,7 +86,7 @@ private struct PairingCodeCard: View {
                         .font(.mirroringCaption.monospacedDigit())
                         .foregroundStyle(remaining > 0 ? palette.textSecondary : palette.errorText)
                 }
-                PrimaryButton(title: "New code", action: onNewCode)
+                PrimaryButton(title: "New code", action: onNewCode, phase: "Phase 1")
             }
             .frame(maxWidth: .infinity)
         }
