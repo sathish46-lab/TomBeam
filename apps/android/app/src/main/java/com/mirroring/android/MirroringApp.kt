@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -50,6 +51,15 @@ fun MirroringApp() {
 
     MirroringTheme(darkTheme = darkTheme) {
         val navController = rememberNavController()
+        val navigateToTopLevel: (String) -> Unit = { route ->
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
         NavHost(
             navController = navController,
             startDestination = "home",
@@ -60,7 +70,7 @@ fun MirroringApp() {
                     onPair = { navController.navigate("pair") },
                     onStartSharing = { navController.navigate("mirroring/${MirroringMode.Sharing.name}") },
                     onOpenMirroringStatus = { navController.navigate("mirroring/${MirroringMode.Sharing.name}") },
-                    onOpenSettings = { navController.navigate("settings") },
+                    onOpenSettings = { navigateToTopLevel("settings") },
                     onRetry = {},
                 )
             }
@@ -108,7 +118,7 @@ fun MirroringApp() {
                         AppearanceStore.write(context, newAppearance)
                         appearance = newAppearance
                     },
-                    onBack = { navController.popBackStack() },
+                    onOpenHome = { navigateToTopLevel("home") },
                 )
             }
         }

@@ -75,13 +75,13 @@ System fonts only: Roboto on Android, SF Pro on macOS. Sizes are sp on Android a
 
 ### Android
 
-Top-level destinations: Home, Pair, Mirroring, Settings. No bottom navigation in Phase 0. Home has a Settings gear in the top bar. Pair and Mirroring are pushed screens with a back arrow in the top bar. Navigation is real in Phase 0; actions that need Phase 1+ networking are visually present but inert until their phase.
+Top-level destinations: Home and Settings, reached from a Material 3 bottom navigation bar. Home keeps a Mirroring status action in the top bar. Pair and Mirroring are full screens pushed with a back arrow; the bottom bar is hidden on them. Navigation is real in Phase 0; actions that need Phase 1+ networking are visually present but inert until their phase.
 
 ### macOS
 
-A single main window with a sidebar (`NavigationSplitView`) and a detail area.
+A single main window with a sidebar (`NavigationSplitView`) and a detail area. It opens centered at 760×520 content, resizes down to 720×480 content, and restores its size on relaunch.
 
-- Sidebar: app mark + "Mirroring", then **Devices**, **Pair**, **Mirroring**, **Settings**. Selection drives the detail view.
+- Sidebar: **Devices**, **Pair**, **Mirroring**, **Settings**. Selection drives the detail view.
 - Devices is the default destination and shows device cards.
 - The Mirroring destination shows session status and permission state.
 - Phone video from Android → Mac opens in its own single window titled "Mirroring". The window keeps the phone's aspect ratio and can be reopened from the mirroring status or a device card. It is a separate `Window` scene so it can stay visible next to the main window.

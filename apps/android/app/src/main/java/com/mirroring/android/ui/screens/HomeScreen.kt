@@ -14,7 +14,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,9 +28,11 @@ import androidx.compose.ui.unit.dp
 import com.mirroring.android.R
 import com.mirroring.android.ui.components.DeviceCard
 import com.mirroring.android.ui.components.LoadingMessage
+import com.mirroring.android.ui.components.MirroringBottomBar
 import com.mirroring.android.ui.components.ScreenScaffold
 import com.mirroring.android.ui.components.StateMessage
 import com.mirroring.android.ui.components.StatusTone
+import com.mirroring.android.ui.components.TopLevelTab
 import com.mirroring.android.ui.state.DeviceStatus
 import com.mirroring.android.ui.state.DeviceSummary
 import com.mirroring.android.ui.state.HomeUiState
@@ -60,13 +61,16 @@ fun HomeScreen(
                     tint = palette.text,
                 )
             }
-            IconButton(onClick = onOpenSettings) {
-                Icon(
-                    imageVector = Icons.Filled.Settings,
-                    contentDescription = stringResource(R.string.top_bar_settings),
-                    tint = palette.text,
-                )
-            }
+        },
+        bottomBar = {
+            MirroringBottomBar(
+                selected = TopLevelTab.Home,
+                onSelect = { tab ->
+                    if (tab == TopLevelTab.Settings) {
+                        onOpenSettings()
+                    }
+                },
+            )
         },
     ) { padding ->
         Column(

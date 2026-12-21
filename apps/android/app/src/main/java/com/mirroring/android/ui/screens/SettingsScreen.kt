@@ -31,7 +31,9 @@ import androidx.compose.ui.unit.dp
 import com.mirroring.android.Appearance
 import com.mirroring.android.BuildConfig
 import com.mirroring.android.R
+import com.mirroring.android.ui.components.MirroringBottomBar
 import com.mirroring.android.ui.components.ScreenScaffold
+import com.mirroring.android.ui.components.TopLevelTab
 import com.mirroring.android.ui.theme.LocalPalette
 import com.mirroring.android.ui.theme.MirroringTheme
 import com.mirroring.android.ui.theme.Tokens
@@ -40,13 +42,22 @@ import com.mirroring.android.ui.theme.Tokens
 fun SettingsScreen(
     appearance: Appearance,
     onAppearanceChange: (Appearance) -> Unit,
-    onBack: () -> Unit,
+    onOpenHome: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
     ScreenScaffold(
         title = stringResource(R.string.settings_title),
-        onBack = onBack,
+        bottomBar = {
+            MirroringBottomBar(
+                selected = TopLevelTab.Settings,
+                onSelect = { tab ->
+                    if (tab == TopLevelTab.Home) {
+                        onOpenHome()
+                    }
+                },
+            )
+        },
     ) { padding ->
         Column(
             modifier = modifier
@@ -158,7 +169,7 @@ private fun SettingsPreview(appearance: Appearance, dark: Boolean) {
         SettingsScreen(
             appearance = appearance,
             onAppearanceChange = {},
-            onBack = {},
+            onOpenHome = {},
         )
     }
 }
