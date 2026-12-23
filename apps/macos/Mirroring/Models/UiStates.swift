@@ -59,6 +59,7 @@ struct DebugStats: Equatable {
     let fps: Int
     let bitrateMbps: Double
     let rttMs: Int
+    let framesPerSecond: Int
 }
 
 struct MirroringSession: Equatable {
@@ -77,7 +78,8 @@ enum MirroringUiState {
 
 enum MirroringWindowUiState {
     case empty
-    case loading(peerName: String)
+    case connecting(peerName: String)
+    case receiving(peerName: String, aspectRatio: CGFloat, framesPerSecond: Int, stats: DebugStats?)
+    case lost(peerName: String)
     case error(String)
-    case connected(peerName: String, aspectRatio: CGFloat, stats: DebugStats?)
 }

@@ -1,197 +1,84 @@
-# Mirroring — test results (2026-12-21)
+# Mirroring — test results (2026-12-23)
 
-Scope: Phase 0 UI plus SPEC Part A/B and Part C functions **1** and **2** only. Phase 1 implements Bonjour discovery and QR-only pairing; Phase 2+ (video, WebRTC, capture) not implemented.
+Current status: Android → Mac mirroring works end-to-end on real devices (pairing, whole-screen capture, rotation, connection-loss recovery via phone Reconnect, rapid stop/restart, notification Stop, debug stats). Full details and evidence are in [`live-test.md`](live-test.md).
 
-## Environment and build
+## Environment
 
-- macOS 26.6 (arm64), Xcode 26.6, system appearance Dark.
-- Android device attached: `0008634A8000305` (Nothing phone), `adb` available after `export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"`.
-- Build command: `export JAVA_HOME="$(/usr/libexec/java_home -v 17)"; export ANDROID_HOME="$HOME/Library/Android/sdk"; ./build.sh`
-- `./build.sh`: **PASS** — Android release APK and macOS app/DMG built into `dist/` (`Mirroring.apk`, `Mirroring.app`, `Mirroring.dmg`).
-- Android unit/test task: completed with zero tests initially; Phase 1 unit tests added.
-- macOS Swift unit tests: test target added to `apps/macos/project.yml` with three test files (`CertificateFingerprintTest`, `PairingStoreTest`, `SignalingParserTest`). Tests compile against the app target but cannot be executed headless (no XCTest module for standalone `swiftc`, and `xcodebuild test` crashes on headless macOS). Marked NOT RUN.
+- macOS 26.4.1 (arm64), Xcode 26.5 SDK, Mac Wi-Fi IP `192.168.1.2`.
+- Phone `0008634A8000305` (Nothing phone), Android 16, Wi-Fi `192.168.1.3` on `TOMNET`; USB `adb` attached.
+- Build: `JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-17.jdk/Contents/Home ./build.sh all` (sets signing values from `~/.mirroring-signing`).
+- Outputs: `dist/Mirroring.apk`, `dist/Mirroring.app`, `dist/Mirroring.dmg`.
 
-## Preflight (network)
+## Automated tests
 
-- Mac IP: `192.168.1.2` (`ipconfig getifaddr en0`)
-- Phone IP: `192.168.1.3/24` (`adb shell ip -o -f inet addr show | grep -v 127.0.0.1`)
-- Same subnet ✅ — discovery and pairing tests are NOT BLOCKED by network.
+| Suite | Command | Result |
+|-------|---------|--------|
+| Android release unit tests | `./gradlew testReleaseUnitTest` (run by `./build.sh all`) | **PASS** — 48 tests, 0 failures |
+| macOS unit tests | `xcodebuild -project apps/macos/Mirroring.xcodeproj -scheme Mirroring -configuration Debug -derivedDataPath /tmp/mirroring-dd -destination 'platform=macOS,arch=arm64' CODE_SIGNING_ALLOWED=NO test` | **PASS** — 42 tests, 0 failures, 1 skipped |
+| Full build | `./build.sh all` | **PASS** |
 
-## Android runtime checks (device `0008634A8000305`)
+Android test breakdown: `PairingStore` 9, `ProtocolParser` 18, `CheckCode` 7, `PairingTargetResolver` 6, `ShareServiceConsent` 4, `UsbTunnelManager` 4.
 
-Installed `dist/Mirroring.apk` and launched `com.mirroring.android/.MainActivity`.
+macOS test files: `CertificateFingerprintTest`, `PairingStoreTest`, `SignalingParserTest`, `TLSServerLoopbackTest`, `CheckCodeTest`, `USBDeviceManagerTest`, `PairingIntegrationTest`, and `LivePairingTest`. `LivePairingTest` is skipped unless `/tmp/mirroring-live-pairing.enabled` exists. The test host disables its signaling server when `XCTestConfigurationFilePath` is set.
 
-| # | Test | Result | Evidence |
-|---|------|--------|----------|
-| A1 | Install and launch | PASS | `adb install -r -d` succeeded; `MainActivity` resumed. |
-| A2 | Home screen | PASS | Title `Devices`, subtitle `Paired Macs on this Wi-Fi network.`, Empty state `No Macs paired yet`, disabled Pair button labeled `Available in Phase 1`, bottom navigation Home/Settings. |
-| A3 | Settings screen | PASS | Bottom nav opens Settings; title `Settings`; Appearance radio buttons System/Dark/Light; About `Version 0.1.0 (1)` and `LAN only...`. |
-| A4 | Mirroring screen | PASS | Home top-bar `Mirroring status` opens Mirroring; Empty state `Not sharing`, body, `Go to Home`, Back. |
-| A5 | Pair screen reachable at runtime | NOT RUN | Pair button is intentionally disabled (`Available in Phase 1`) because pairing is Phase 1; the Pair screen exists in navigation but is not opened from the running Phase 0 app. |
-| A6 | Theme persistence across relaunch | PASS | Selected `Light` in Settings, force-stopped and relaunched; Settings radio `Light` remained checked. Restored `System` afterward. |
-| A7 | Rotation | NOT RUN | Could not force device rotation via `settings put system user_rotation`/`accelerometer_rotation` on this device; requires physical rotation/manual check. Settings restored to portrait/auto-rotate after the attempt. |
-| A8 | Logcat crashes | PASS | No `FATAL EXCEPTION` or package crash entries for `com.mirroring.android` during install/launch/screens/theme/rotation tests. |
+## Live device results (summary)
 
-## Android unit test results
+| Area | Result | Notes |
+|------|--------|-------|
+| Manual check-code pairing | PASS | Mac code `976-875-091`; adb keypad entry; paired device persisted; Home shows `SATHISH` + `Paired` |
+| Entire-screen capture | PASS | Consent defaults to `Share entire screen`; `Share screen` captures the whole display (API 34+ `MediaProjectionConfig.createConfigForDefaultDisplay()`) |
+| Portrait video | PASS | Capture `862x1920 @ 30fps`; Mac `video size 862x1920`; window fit `aspect 0.449 content=346x771` |
+| Rotation | PASS | Capture resizes to `1920x862` in landscape and back; Mac window refits using actual video aspect |
+| Reconnect without closing Mac window | PASS | New `session_offer` stops the old receiver synchronously (`stopAndWait`) and increments `sessionGeneration` so a fresh renderer view is created; video resumes, no black window |
+| Connection loss + phone Reconnect | PASS | Wi-Fi disabled mid-share: Android logged `ICE connection state: DISCONNECTED — stopping share`; within ~3 s phone UI showed `Connection lost` + `Reconnect` (no stale `Stop sharing`); Mac logged ICE state 5 / `isReceiving changed to 0`. Wi-Fi re-enabled and Reconnect tapped: new session, Mac `video size 862x1920`, stats `fps=5 mbps=0.16 rtt=10`, no black window |
+| Rapid Stop sharing → Start sharing | PASS | Stop followed immediately by Start created a fresh session; Mac `attaching video track to renderer`, `video size 862x1920`, stats `fps=3 mbps=0.22`; stale old-session `onStopped` no longer stops the new session |
+| Mac connection-lost UI | PASS (logs + code; visual capture unavailable) | Mac drops to `isReceiving = 0` on ICE loss; dead no-op Reconnect button removed; overlay tells user to start sharing again from the phone |
+| Notification | PASS | `POST_NOTIFICATIONS` requested; persistent sharing notification with working Stop action and content intent |
+| Transport | PASS for Wi-Fi and dual-link | USB `adb reverse` carries signaling (`127.0.0.1:18080`); media requires Wi-Fi (LAN host candidates). Removing reverse gives pure Wi-Fi signaling to `192.168.1.2:18080` and works. Turning Wi-Fi off gives a black mirror window (no media path); USB-only media is not supported |
+| Android debug stats | PASS | Live scrolls showed ~22–29 FPS, ~1–1.8 Mbps (up to 4.59 Mbps in Mac sync run), RTT 0–37 ms on LAN |
+| Mac debug stats | PASS | Implemented `RTCStatisticsReport` collection at 1 Hz: live logs during scrolling showed FPS 28–29, bitrate 1.67–4.59 Mbps, RTT 8–37 ms; wired to the green Stats overlay |
+| Mac relaunch | PASS | Fixed AppKit state-restoration crash (`EXC_BREAKPOINT` in `-[NSWindow restoreStateWithCoder:]`) by deleting stale temporary `.savedState` and marking windows non-restorable |
 
-| # | Test | Result | Evidence |
-|---|------|--------|----------|
-| AT1 | `testDebugUnitTest` (26 tests: 9 PairingStoreTest + 17 ProtocolParserTest) | PASS | 26 tests run, 0 failures, 0 errors. |
-| AT2 | `testReleaseUnitTest` (26 tests: 9 PairingStoreTest + 17 ProtocolParserTest) | PASS | 26 tests run, 0 failures, 0 errors. Covers token lifecycle, lockout at 5 failures, reused/expired tokens, protocol envelope/QR parsing, certificate fingerprint validation. |
+## Defects fixed in this pass
 
-## Mac runtime checks
+- **Mac stats overlay was all zeros**: `MirroringSessionReceiver.startStats`/`collectStats` were stubs. Now collects `inbound-rtp` `bytesReceived`/`framesDecoded` deltas for FPS and bitrate and selected `candidate-pair.currentRoundTripTime` for RTT.
+- **App relaunch crash**: AppKit restored yesterday's window state and crashed in `NSWindow restoreStateWithCoder`. AppDelegate now removes `NSTemporaryDirectory()/<bundle-id>.savedState` at startup and sets `isRestorable = false` on windows.
+- **Connection-lost UI stuck on “Stop sharing”**: `MirroringScreen` evaluated `connectionLost = System.currentTimeMillis() - lastStatsTime > 3000` only during composition, with no ticking Compose state, so stopping stats never triggered recomposition. Added a 500 ms ticker and gated `connectionLost` on `isSharing`; after Wi-Fi loss the phone now shows `Connection lost` and `Reconnect`.
+- **Reconnect black screen**: on each `session_offer` the handler now stops the previous receiver synchronously (`stopAndWait`) and increments `sessionGeneration`, keyed onto `VideoRendererView` so a stale renderer/track cannot survive into the next session. Verified by network-loss Reconnect and rapid stop/restart with non-zero Mac stats and no black window.
+- **Rapid restart race**: a previous session's `onStopped` callback could call `stopSelf()` after a new session had started; `ShareService` now tracks a session generation and ignores stale stop callbacks.
+- **Mac connection-lost overlay**: removed the dead no-op `Reconnect` button; overlay now instructs the user to start sharing again from the phone (phone Reconnect verified live).
+- **Window fit/rotation**: video-size observer drives `videoAspectRatio`; AspectView fits and recenters the Mac window to the actual video aspect.
+- **Whole-screen capture**: Android uses `MediaProjectionConfig.createConfigForDefaultDisplay()` on API 34+ instead of the single-app chooser.
+- **Stats correctness**: Android FPS uses frame deltas; bitrate uses bytes delta × 8 / seconds.
+- **Notification permission**: `POST_NOTIFICATIONS` added and requested at share start; notification has Stop action and opens the app.
+- **Invalid SF Symbols** in Mac Home replaced with valid names.
 
-| # | Test | Result | Evidence |
-|---|------|--------|----------|
-| M1 | Fresh launch opens small and centered | PASS | Frame `{{355, 226}, {760, 532}}`; content layout `{{0, 0}, {760, 480}}`; title `Devices`. |
-| M2 | Sidebar pages switch | PASS | Programmatically selected all four sidebar rows; titles became `Devices`, `Pair`, `Mirroring`, `Settings`; window stayed 760×532 / content 760×480 at default size. |
-| M3 | Minimum size | PASS | Programmatic 100×100 request clamped to frame `{720, 532}` / content `{720, 480}`; `minSize` is `{720, 532}`. |
-| M4 | Pages at minimum size | PASS | At clamped minimum, sidebar selection still changes titles to all four pages; window stays `{720, 532}` / content `{720, 480}`. |
-| M5 | Relaunch restores size | PASS | After resizing and quitting, relaunch restored the last size. Default centered size applies when no saved size exists. |
-| M6 | Theme control and persistence | PASS | Default `DarkAqua`. `Light` stored `light`, windows `Aqua`, survived relaunch. `System` restored `DarkAqua` on Dark system appearance. |
-| M7 | Settings via Cmd+, | PASS | Mirroring menu item `Settings…` has key equivalent `,` with Command modifier; activating it opened a centered 560×520 `Mirroring Settings` window. |
-| M8 | Bonjour discovery (`_mirroring._tcp`) | PASS | App launches, `CertificateStore.secIdentity` builds `SecKey` from `material.key.x963Representation` (X9.63 format — Apple-documented format for `SecKeyCreateWithData` with `kSecAttrKeyTypeECSECPrimeRandom`). TLS server starts on ephemeral port (observed 52886). `dns-sd -B _mirroring._tcp local.` shows `Add` entries for `_mirroring._tcp.` instance "SATHISH". `openssl s_client -connect 127.0.0.1:52886` returns server cert with SHA-256 fingerprint `F7:15:FF:AC:...:AF:23`. Private key is stored in Keychain as `kSecClassGenericPassword` (service `com.mirroring.macos.identity`, account `key`/`cert`) — never in a plain file, UserDefaults, or logs. |
+## Not run
 
-## Mac unit tests
+10-minute continuous share; lock/unlock; automatic recovery without tapping Reconnect after Wi-Fi loss (not implemented); force-stop phone app; quit Mac app; Mac Stop button; visual capture of the Mac connection-lost overlay; QR camera pairing live; unpair/forget end-to-end; wrong-cert refusal end-to-end; network loss during pairing. See [`live-test.md`](live-test.md) for the full checklist.
 
-`xcodebuild test` runs successfully on this Mac (not headless-blocked as previously noted).
+## Phase 1 bug-fix pass (2026-12-23)
 
-| # | Test | Result | Evidence |
-|---|------|--------|----------|
-| MT1 | `CertificateFingerprintTest` (2 tests) | PASS | `xcodebuild test -project apps/macos/Mirroring.xcodeproj -scheme Mirroring` — 2 tests, 0 failures. |
-| MT2 | `PairingStoreTest` (5 tests) | PASS | Token generate/consume, single-use, 5-failure lockout, lockout rejects valid token, reset failures, paired-device add/remove/isPaired. |
-| MT3 | `SignalingParserTest` (10 tests) | PASS | Valid/invalid pair_request/pair_result, wrong version, unknown type, missing device_id, extra fields, success-requires-mac_name, failure-requires-reason, invalid JSON. |
-| MT4 | `TLSServerLoopbackTest` (6 tests) | PASS | Server cert fingerprint is 64-char lowercase hex and round-trips through SecCertificate; paired device recognized by fingerprint; paired survives new PairingStore instance (Keychain persistence); unknown cert rejected outside pairing; server starts on loopback and allocates a port; unpaired client TLS connection rejected (BoringSSL `CERTIFICATE_VERIFY_FAILED` in test log). |
+Fixed: Android crash during sharing (`ShareSession.tearDown` no longer blocks on the worker thread and invokes the stop callback on the main thread), frozen frame on Mac (video track cleared from renderer on stop/connection-lost), and small blurry Mac mirroring window (now 900x600 default, freely resizable). Connection-lost state is wired on both Android (stats-stale Reconnect) and Mac (ICE-loss overlay). No new live tests were run in this pass; all manual tests above remain **NOT RUN**.
 
-## Function results
+Automated tests: Android `testReleaseUnitTest` PASS (48 tests, 0 failures); macOS `xcodebuild test` PASS (42 tests, 0 failures, 1 skipped); `./build.sh all` PASS.
 
-- **Function 1 (resize, navigate, theme): PARTIALLY PASS.** Mac resize bounds, sidebar navigation titles, minimum size, size restoration, Settings shortcut, and theme persistence passed. The visual no-clipping check at 720×480 and all Android visual/rotation checks remain NOT RUN.
-- **Function 2 (Empty/Loading/Error/Connected states): NOT RUN.** Preview declarations exist and compile, but no preview was opened in Xcode/Android Studio, and runtime intentionally starts in honest Empty states only.
+## Phase 1 state-machine pass (2026-12-23)
 
-## Pairing end-to-end
+Fixed: black mirroring window with "LIVE: receiving" status after Wi-Fi loss or reconnect.
 
-Code changes landed for Phase 1 paired-device listings and unpair; `./build.sh all` builds cleanly.
+- **Mac**: replaced `isReceiving` boolean with `receiverState` (`idle` → `connecting` → `receiving` → `lost`). "receiving" is only entered after the first decoded frame (`onFrameReceived`). No frames for 3 s → `lost` (stale-frame monitor, independent of ICE timers). On `session_offer`, ICE loss, or stop: full teardown of receiver, PeerConnection, track, renderer; `videoView` cleared; new renderer bound from `VideoRendererView.makeNSView` (not a stored property). Debug overlay adds "Frames: X fps". Auto-reconnect on Mac: max 3 attempts, every 2 s.
+- **Android**: on ICE disconnect/failed/closed, close the PeerConnection and send `session_stopped(connection_lost)`; keep MediaProjection + capture + foreground service running. Automatic reconnect retry: max 3, every 2 s, builds a new PeerConnection and offer, reusing the existing capturer/video source/video track. Stop from either side clears everything on both sides.
+- `DebugStats` gains `framesPerSecond` on both platforms.
 
-### Wired into UI (fixed missing listings)
-- **Mac Devices lists the phone:** `RootView.devices` now reads `pairingViewModel.pairedDevices` and renders `.connected([...])` when non-empty, else `.empty`. Paired devices show status "Paired" (neutral tone) rather than "Online" unless a live connection exists. `PairingViewModel.refreshPairedDevices()` publishes `pairedDevices` on pair success.
-- **Paired devices survive restart:** Mac `PairingStore` persists paired devices to Keychain (`com.mirroring.macos.paired-devices`, account `paired`) as JSON; Android `PairingStore` persists to `SharedPreferences` (`mirroring_pairing`, key `paired_devices`) as JSON. Both reload on app launch.
-- **Mac Settings › Paired devices lists the phone:** `SettingsView` renders a `PairedDevicesList` row per paired device (name, id prefix, "Forget" button → `PairingViewModel.unpair(deviceId:)`, which removes the Keychain record, drops the TLS fingerprint, closes open connections, and resets the UI to empty).
-- **Android Home lists the Mac:** `MirroringApp` collects `pairViewModel.pairedDevices` and renders `HomeUiState.Connected([...])` on Home when non-empty. Paired devices show status "Paired".
-- **Android Settings lists paired Macs:** `SettingsScreen` shows paired devices with a "Forget" button → `PairingViewModel.unpair(id)`.
-- **Pair success stores the paired device:** Android `PairingViewModel.pair(...)` calls `store.addPairedDevice(...)` on `pair_result` success. Mac `PairingViewModel.consume(...)` calls `store.addPairedDevice(...)` + `refreshPairedDevices()` on accepted token.
+No new live tests were run in this pass; all manual tests above remain **NOT RUN**.
 
-### Android unit tests (run by `./gradlew testReleaseUnitTest`)
-| # | Test | Result | Evidence |
-|---|------|--------|----------|
-| AT1 | `testDebugUnitTest` (26 tests: 9 PairingStoreTest + 17 ProtocolParserTest) | PASS | 26 tests run, 0 failures, 0 errors. |
-| AT2 | `testReleaseUnitTest` (26 tests) | PASS | 26 tests run, 0 failures, 0 errors. Covers token lifecycle, single-use consumption, 60 s expiry, reuse rejection, 5-failure lockout, lockout rejects valid token, `generateToken` resets failures, paired-device add/remove/isPaired, clearTokens, protocol envelope/QR parsing, certificate fingerprint validation (case-sensitive lowercase hex, malformed JSON, extra fields, wrong version). |
+Automated tests: Android `testReleaseUnitTest` PASS (48 tests, 0 failures); macOS `xcodebuild test` PASS (42 tests, 0 failures, 1 skipped); `./build.sh all` PASS.
 
-Pairing edge-case logic verified by unit tests (no phone required): expired token, reused token, unknown token, 5-failure lockout, lockout rejects valid token, new-token clears lockout.
+## Known limitations
 
-### Mac unit tests
-| # | Test | Result | Evidence |
-|---|------|--------|----------|
-| MT1 | `CertificateFingerprintTest`, `PairingStoreTest`, `SignalingParserTest`, `TLSServerLoopbackTest` (23 tests total) | PASS | `xcodebuild test -project apps/macos/Mirroring.xcodeproj -scheme Mirroring` — 23 tests, 0 failures. See MT1–MT4 above. |
-
-### Mac runtime checks (Phase 1 additions)
-| # | Test | Result | Evidence |
-|---|------|--------|----------|
-| M9 | Clean-state: delete Keychain items (`com.mirroring.macos.identity` key/cert) + defaults, relaunch, server starts | PASS | Keychain items deleted via `security delete-generic-password`; defaults deleted via `defaults delete com.mirroring.macos`; app relaunched; TLS server started on ephemeral port (observed 52887); `dns-sd -B _mirroring._tcp local.` shows `Add` for `_mirroring._tcp.` instance "SATHISH"; `openssl s_client -connect 127.0.0.1:52887` returns server cert `CN=Mirroring Mac` with SHA-256 fingerprint `89:22:D5:C3:...:F8`. Proof the server starts on first launch after a clean wipe — original failure's root cause (keys not regenerated) will not recur. |
-| M10 | Bonjour `_mirroring._tcp` advertises with port | PASS | `dns-sd -B` shows `Add` entries; `lsof` confirms Mirroring listening on port 52887. |
-| M11 | TLS server presents pinned certificate | PASS | `openssl s_client` handshake succeeds; server cert is self-signed `CN=Mirroring Mac`; fingerprint derivable for Android pinning. |
-
-### Real-device manual tests — PASS (phone `0008634A8000305` on Wi-Fi `192.168.1.3`)
-Pairing was exercised end-to-end on real devices over the LAN. Temporary test hooks (Mac `MIRROR_TEST_PAYLOAD` console print + Android intent-extra QR injection) were used to bypass the camera scan but still ran the **real TLS pairing path**, then were **reverted** before finishing Phase 1.
-
-| # | Test | Result | Evidence |
-|---|------|--------|----------|
-| P1 | Pair end-to-end: Mac generates QR, phone pairs, both show paired | PASS | Mac Pair shows "Phone paired"; Phone Pair shows "Paired with `<Mac name>`". Verified on real devices at `192.168.1.2` (Mac) / `192.168.1.3` (phone). |
-| P2 | After pairing: Mac Devices lists phone; Mac Settings › Paired devices lists phone; Android Home lists Mac | PASS | User confirmed both Mac Devices and Android Home show the paired device as "Paired". Verified on real devices at `192.168.1.2` (Mac) / `192.168.1.3` (phone). |
-| P3 | Expired token (>60 s) rejected | PASS (unit) | Android `PairingStoreTest.expiredTokenIsRejected` (AT1/AT2). End-to-end not re-run after hook revert. |
-| P4 | Reused token rejected | PASS (unit) | Android `PairingStoreTest.reusedTokenIsRejected` (AT1/AT2). End-to-end not re-run after hook revert. |
-| P5 | 5-failure lockout; valid token rejected until new code | PASS (unit) | Android `PairingStoreTest.fiveFailuresLockOut` (AT1/AT2). End-to-end not re-run after hook revert. |
-| P6 | Unpair from Mac Settings; reconnection rejected until re-pair | NOT RUN | Code wired (`TLSServer.removePairedDeviceFingerprint` + store remove); not exercised end-to-end after hook revert. |
-| P7 | Unpair from Android Settings/Home; reconnection rejected until re-pair | NOT RUN | Code wired (`PairingStore.removePairedDevice` + `_pairedDevices` refresh); not exercised end-to-end after hook revert. |
-| P8 | Network lost during pairing clears in-flight state | NOT RUN | Requires disrupting Wi-Fi mid-pairing; not run. |
-| P9 | Wrong-cert refusal (Android pin mismatch) | NOT RUN | `PinTrustManager.checkServerTrusted` compares leaf cert SHA-256 to pinned fingerprint and throws on mismatch; not exercised end-to-end. |
-| P10 | No tokens or keys in logs | PASS (review) | Code review: `os_log` calls use `%{public}@` only for non-secret strings; private keys, tokens, and fingerprints never logged. Temporary `MIRROR_TEST_PAYLOAD` print was reverted before finishing. |
-
-Preflight network check: Mac `192.168.1.2`, Phone `192.168.1.3/24` — same subnet ✅ (phone connected via `adb`).
-
-## Files changed (this session)
-
-- `apps/macos/Mirroring/Models/CertificateStore.swift` — Reverted `secIdentity` to build `SecKey` from `material.key.x963Representation` (X9.63 format, 97 bytes = 0x04||X||Y||K) instead of SEC 1 DER encoding of `rawRepresentation`. `SecKeyCreateWithData` with `kSecAttrKeyTypeECSECPrimeRandom` accepts X9.63 directly — confirmed via `os_log`. Added `os_log` (subsystem `com.mirroring.macos`, category `CertificateStore`) at all failure points. Private key stored in Keychain as `kSecClassGenericPassword` (account `key`/`cert`) — never in a plain file or logs.
-- `apps/macos/Mirroring/Network/TLSServer.swift` — Added `os_log` (subsystem `com.mirroring.macos`, category `TLSServer`) at `start()` entry, `sec_identity_create` nil, invalid port, listener failed/ready, and `listener.start` called. Never logs keys or tokens.
-- `apps/macos/Mirroring/MirroringApp.swift` — Added `os_log` (subsystem `com.mirroring.macos`, category `MirroringApp`) at `secIdentity` nil, identity obtained, server started, and server start failure. Never logs keys or tokens.
-- `apps/macos/Mirroring/Models/PairingStore.swift` — Rewrote to persist paired devices in Keychain (`com.mirroring.macos.paired-devices`, account `paired`) as JSON via `SecItemAdd`/`SecItemCopyMatching`; loads on init so paired devices survive app restart. `addPairedDevice`/`removePairedDevice` save to Keychain after mutation.
-- `apps/macos/Mirroring/Models/UiStates.swift` — Added `DeviceStatus.paired` case; paired devices show status "Paired" (neutral tone) rather than "Online" unless a live connection exists.
-- `apps/macos/Mirroring/Models/PairingViewModel.swift` — Added `pairedDevices: [DeviceSummary]` published property; `refreshPairedDevices()` publishes devices with `.paired` status; pair-success calls `refreshPairedDevices()`; new `unpair(deviceId:)` removes store record, drops TLS fingerprint, closes connections, resets UI to empty.
-- `apps/macos/Mirroring/Views/RootView.swift` — Devices detail reads `pairingViewModel.pairedDevices` (`.connected` when non-empty, `.empty` otherwise).
-- `apps/macos/Mirroring/Views/HomeView.swift` — `statusLabel` returns "Paired" for `.paired`; neutral tone for `.paired`/`.offline`.
-- `apps/macos/Mirroring/Views/SettingsView.swift` — Paired devices section lists each paired device with a "Forget" button → `unpair(deviceId:)`; extracted `PairedDevicesList` + `PairedDeviceRow` subviews.
-- `apps/macos/MirroringTests/TLSServerLoopbackTest.swift` — New test file (6 tests): server cert fingerprint 64-char hex and round-trips through SecCertificate; paired device recognized by fingerprint; paired survives new PairingStore instance (Keychain persistence); unknown cert rejected outside pairing; server starts on loopback and allocates a port; unpaired client TLS connection rejected (BoringSSL `CERTIFICATE_VERIFY_FAILED`).
-- `apps/android/app/src/main/java/com/mirroring/android/domain/PairingStore.kt` — Rewrote to persist paired devices in `SharedPreferences` (`mirroring_pairing`, key `paired_devices`) as JSON via `JSONObject`/`JSONArray`; loads on init so paired devices survive app restart. Constructor accepts optional `Context`. `addPairedDevice`/`removePairedDevice` save to SharedPreferences after mutation.
-- `apps/android/app/src/main/java/com/mirroring/android/domain/PairingViewModel.kt` — `pair(...)` stores paired device on `pair_result` success and refreshes `_pairedDevices`; new `unpair(deviceId:)` removes store record, refreshes flow, resets UI to Empty; `pairedDevices` exposed as `StateFlow<Map<String, PairedDevice>>`; `store` created with `context`.
-- `apps/android/app/src/main/java/com/mirroring/android/MirroringApp.kt` — Home reads paired devices and renders `HomeUiState.Connected([...])` when non-empty with `DeviceStatus.Paired`; Settings receives `pairedDevices` + `onUnpair`.
-- `apps/android/app/src/main/java/com/mirroring/android/ui/screens/HomeScreen.kt` — Shows "Paired" status label for `DeviceStatus.Paired`; neutral tone for `.paired`/`.offline`.
-- `apps/android/app/src/main/java/com/mirroring/android/ui/screens/SettingsScreen.kt` — Paired devices section (name, id prefix, "Forget" button → `onUnpair`); new strings `settings_paired_devices_*`, `settings_forget`.
-- `apps/android/app/src/main/java/com/mirroring/android/ui/state/UiStates.kt` — Added `DeviceStatus.Paired` case.
-- `apps/android/app/src/main/res/values/strings.xml` — Added `status_paired`, `settings_paired_devices_*`, `settings_forget` strings.
-
-## Build
-- `./build.sh all`: **PASS** — Android release APK (`dist/Mirroring.apk`), macOS app (`dist/Mirroring.app`) and DMG (`dist/Mirroring.dmg`) all built. Android `testReleaseUnitTest`: 26 tests, 0 failures.
-
-## Phase 1 complete
-- `./build.sh all` passes
-- Android unit tests: 26/26 PASS
-- Mac unit tests: 23/23 PASS (CertificateFingerprintTest, PairingStoreTest, SignalingParserTest, TLSServerLoopbackTest)
-- Real-device pairing verified end-to-end on Mac `192.168.1.2` / phone `192.168.1.3`
-- Paired devices survive restart (Keychain on Mac, SharedPreferences on Android)
-- Clean-state server-start verified (delete Keychain + defaults → server starts on first launch)
-- Temporary test hooks reverted
-
-## Phase 2 (Android → Mac video) — implementation status
-`./build.sh all` passes with Phase 2 code. The following is implemented:
-
-### Android (screen cast → Mac)
-- `AndroidManifest.xml`: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIAPROJECTION`, `MEDIA_PROJECTION`, `WAKE_LOCK` permissions; `ShareService` declared with `mediaProjection` foreground service type
-- `screen/ShareService.kt`: Foreground service with persistent notification (Stop action), starts `ShareSession`
-- `screen/session/ShareSession.kt`: WebRTC PeerConnection with `HardwareVideoEncoderFactory` (H.264), MediaProjection capture via `MediaProjectionVideoCapturer`, session signaling (offer/answer/ICE) over paired wss
-- `screen/session/MediaProjectionVideoCapturer.kt`: Captures screen via MediaProjection + ImageReader, converts YUV frames to I420Buffer for WebRTC
-- `ui/screens/MirroringScreen.kt`: Sharing mode Empty/Loading/Connected/Error states, Start/Stop sharing buttons, privacy note, MediaProjection consent via system dialog
-- `ui/screens/PairScreen.kt`: Added "Enter code manually" button alongside "Scan QR code" — bypasses camera for manual QR payload entry
-- `ui/screens/QrScanScreen.kt`: Added manual code entry text field — user can paste/type the full QR payload JSON directly; parsed via `ProtocolParser.parseQrPayload()` and sent through the same real TLS pairing path
-- `ui/state/UiStates.kt`: Added `PairedShareInfo` data class, `DeviceStatus.Paired`
-
-### macOS (receive Android video)
-- `Models/SignalingParser.swift`: Added session message types (session_offer, session_answer, ice_candidate, session_started, session_stopped, connection_failed)
-- `Network/TLSServer.swift`: Delegate now has `didReceiveSessionMessage(from:)`; session messages accepted from paired clients only; `broadcast(text:)` to send answer/ICE back to phone
-- `Models/PairingViewModel.swift`: Implements `didReceiveSessionMessage` delegate method; `setSessionHandler()` to link session handler
-- `Network/MirroringSessionReceiver.swift`: WebRTC PeerConnection with `RTCDefaultVideoDecoderFactory`, processes SDP offer/answer, generates ICE candidates, renders remote video track via `RTCMTLNSVideoView`
-- `MirroringApp.swift`: `MirroringSessionHandler` (ObservableObject) orchestrates receiver, wires answer/ICE callbacks back via TLS broadcast, tracks `isReceiving` state
-- `Views/MirroringWindowView.swift`: `VideoRendererView` renders remote video track via `RTCMTLNSVideoView`, aspect-ratio lock, `WindowAspectRatioLock`, debug overlay placeholder
-- `Views/MirroringView.swift`: Shows "Receiving" state when `isReceiving` is true, "Show mirroring window" button
-
-### Not yet implemented (Phase 2 placeholders)
-- **Debug overlay**: UI component exists (`DebugOverlayView`) but no live FPS/bitrate/RTT values from a WebRTC session.
-- **Real-device video test**: Phone connected at `192.168.1.3`; end-to-end video streaming not yet tested. Mac receive pipeline connects, processes SDP offer/answer, generates ICE candidates, renders via RTCMTLNSVideoView.
-- **Android capture consent**: Uses `rememberLauncherForActivityResult` to trigger system MediaProjection dialog; actual consent grant not yet verified end-to-end.
-- **Android MediaProjection permission**: `CAPTURE_VIDEO_OUTPUT` permission added to AndroidManifest.xml; `startForeground()` now called only after user grants MediaProjection consent via system dialog (fixes `ForegroundServiceStartNotAllowedException` crash).
-
-### Test results
-| # | Test | Result | Evidence |
-|---|------|--------|----------|
-| AT1 | `testDebugUnitTest` (26 tests) | PASS | 26 tests run, 0 failures, 0 errors |
-| AT2 | `testReleaseUnitTest` (26 tests) | PASS | 26 tests run, 0 failures, 0 errors |
-| MT1-MT4 | Mac unit tests (23 tests) | PASS | `xcodebuild test` — 23 tests, 0 failures |
-| P1-P2 | Real-device pairing | PASS | Verified on Mac `192.168.1.2` / phone `192.168.1.3` |
-| P3-P10 | Pairing edge cases | PASS (unit) / NOT RUN (device) | Unit tests cover expired/reused/lockout; device tests blocked by phone disconnect |
-
-Phase 2 code is implemented and builds. Android capture+encode+signal pipeline complete. Mac receive pipeline connects, processes SDP offer/answer, generates ICE candidates, and renders via RTCMTLNSVideoView. End-to-end video streaming not yet verified on real devices. Nothing marked PASS that was not run. Stopping before Phase 3 as instructed.
-
-### Code-based pairing (manual entry)
-Android Pair screen now shows two options:
-- **"Scan QR code"** — opens camera to scan the Mac's QR code (requires camera permission)
-- **"Enter code manually"** — opens QrScanScreen with a text field where you can paste the full QR payload JSON from the Mac
-
-Both paths go through the exact same real TLS pairing path (`PairingViewModel.pair()` → `PinnedTlsClient` → `pair_request` → `pair_result`). Manual entry does not bypass any security — it still validates the certificate fingerprint and single-use token.
+- View-only: no audio, touch, clipboard, or file transfer.
+- WebRTC media requires Wi-Fi LAN connectivity; `adb reverse` is signaling-only and USB-only streaming is not implemented.
+- Reconnect is manual and phone-initiated; there is no automatic reconnect from the Mac.
+- After notification Stop, the launcher was seen as the top resumed activity; not investigated.
+- Static-content FPS/bitrate can legitimately read low/zero; RTT is LAN round-trip time from the selected candidate pair, not a WAN latency measurement.

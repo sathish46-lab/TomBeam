@@ -17,7 +17,7 @@ struct MirroringView: View {
 
     @ViewBuilder
     private var content: some View {
-        if sessionHandler.isReceiving {
+        if sessionHandler.receiverState == .receiving {
             AnyView(receivingContent)
         } else {
             switch state {

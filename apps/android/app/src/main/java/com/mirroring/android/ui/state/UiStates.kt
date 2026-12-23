@@ -21,17 +21,18 @@ sealed interface PairUiState {
     data object Empty : PairUiState
     data object Loading : PairUiState
     data class Error(val kind: PairErrorKind) : PairUiState
-    data class Connected(val macName: String) : PairUiState
+    data class Connected(val macName: String, val checkCode: String) : PairUiState
 }
 
 enum class MirroringMode { Sharing, Viewing }
 
 enum class MirroringErrorKind { ConnectionFailed, ConsentDenied }
 
-data class DebugStats(
-    val fps: Int,
-    val bitrateMbps: Double,
-    val rttMs: Int,
+class DebugStats(
+    var fps: Int = 0,
+    var bitrateMbps: Double = 0.0,
+    var rttMs: Int = 0,
+    var framesPerSecond: Int = 0,
 )
 
 data class PairedShareInfo(
