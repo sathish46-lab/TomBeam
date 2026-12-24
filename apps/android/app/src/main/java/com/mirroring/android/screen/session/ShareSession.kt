@@ -37,8 +37,8 @@ class ShareSession private constructor(
     private val context: Context,
     private val pinnedFingerprintSha256: String,
     private val keyManagers: Array<KeyManager>,
-    private val host: String,
-    private val port: Int,
+    private var host: String,
+    private var port: Int,
     private val macDeviceId: String,
     private val myDeviceId: String,
     private val myDeviceName: String,
@@ -88,6 +88,11 @@ class ShareSession private constructor(
         }
 
         fun isSharing(): Boolean = instance != null
+
+        /// Trigger an immediate reconnect on the active session instance.
+        fun attemptReconnect() {
+            instance?.attemptReconnect()
+        }
     }
 
     // Single-threaded executor: ALL session operations run here.
@@ -128,11 +133,17 @@ class ShareSession private constructor(
     private var captureWidth = 0
     private var captureHeight = 0
 
-    // Reconnect retry state (max 3 attempts, every 2 s).
+    // Reconnect retry state (tied to network, exponential backoff, 2-minute cap).
     private var reconnectAttempts = 0
-    private val MAX_RECONNECT_ATTEMPTS = 3
-    private val RECONNECT_INTERVAL_MS = 2000L
+    private val RECONNECT_BASE_INTERVAL_MS = 2000L
+    private val MAX_RECONNECT_INTERVAL_MS = 30_000L
+    private val MAX_RECONNECT_TOTAL_MS = 120_000L // 2 minutes
+    private var reconnectStartTimeMs: Long = 0
     private var reconnectFuture: java.util.concurrent.ScheduledFuture<*>? = null
+
+    // True while a session was live before connection loss. NetworkMonitor uses
+    // this to decide whether to trigger an automatic re-offer on Wi-Fi return.
+    private var wasSharingBeforeLoss = false
 
     // Stats collection for debug overlay
     private var statsFuture: java.util.concurrent.ScheduledFuture<*>? = null
@@ -157,6 +168,7 @@ class ShareSession private constructor(
                     Log.w(TAG, "start() ignored — session is closing")
                     return@execute
                 }
+                wasSharingBeforeLoss = false
                 state = SessionState.CONNECTING
                 startPeerConnection()
                 startCapture(resultCode, resultData)
@@ -173,6 +185,7 @@ class ShareSession private constructor(
 
     fun stop() {
         Log.d(TAG, "stop() thread=${Thread.currentThread().name}")
+        wasSharingBeforeLoss = false
         state = SessionState.CLOSING
         stopReconnectTimer()
         executor.execute {
@@ -211,38 +224,80 @@ class ShareSession private constructor(
         Log.d(TAG, "ICE-lost cleanup complete — state=IDLE (capture still running)")
     }
 
-    private fun startReconnectTimer() {
+    private fun startReconnectTimer(delayMs: Long = RECONNECT_BASE_INTERVAL_MS) {
         stopReconnectTimer()
         reconnectFuture = scheduler.schedule({
             executor.execute {
                 attemptReconnect()
             }
-        }, RECONNECT_INTERVAL_MS, TimeUnit.MILLISECONDS)
+        }, delayMs, TimeUnit.MILLISECONDS)
     }
 
     private fun stopReconnectTimer() {
         reconnectFuture?.cancel(false)
         reconnectFuture = null
-        reconnectAttempts = 0
     }
 
     /// Build a fresh PeerConnection and send a new offer, reusing the existing
-    /// capturer, video source and video track.
-    private fun attemptReconnect() {
-        if (state == SessionState.CLOSING || state == SessionState.IDLE && peerConnection != null) {
+    /// capturer. Re-establishes TLS first (the old socket may be dead after a
+    /// network flap), then creates a new PeerConnection and video source/track
+    /// so the encoder emits a fresh keyframe.
+    ///
+    /// Retries with exponential backoff until the 2-minute cap is reached,
+    /// after which only a manual Reconnect button can restart.
+    public fun attemptReconnect() {
+        if (state == SessionState.CLOSING) {
             Log.d(TAG, "attemptReconnect ignored — state=$state")
             return
         }
-        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            Log.i(TAG, "Max reconnect attempts reached — stopping retry")
+        // If we've been retrying for more than 2 minutes, stop auto-retrying.
+        if (reconnectStartTimeMs > 0 &&
+            System.currentTimeMillis() - reconnectStartTimeMs > MAX_RECONNECT_TOTAL_MS
+        ) {
+            Log.i(TAG, "Reconnect budget (2 min) exhausted — waiting for manual Reconnect")
             stopReconnectTimer()
             return
         }
+        if (reconnectStartTimeMs == 0L) {
+            reconnectStartTimeMs = System.currentTimeMillis()
+        }
         reconnectAttempts++
-        Log.i(TAG, "Reconnect attempt $reconnectAttempts/$MAX_RECONNECT_ATTEMPTS")
+        val backoffMs = minOf(
+            RECONNECT_BASE_INTERVAL_MS * (1L shl (reconnectAttempts - 1)),
+            MAX_RECONNECT_INTERVAL_MS
+        )
+        Log.i(TAG, "Reconnect attempt $reconnectAttempts (backoff ${backoffMs}ms)")
         state = SessionState.CONNECTING
+
+        // Re-establish TLS before sending the offer. The old socket may be
+        // dead after Wi-Fi went down; a dead socket silently drops the offer.
+        val oldClient = tlsClient
+        tlsClient = null
+        oldClient?.stopReceiving()
+        oldClient?.close()
+        if (!connectTls()) {
+            Log.e(TAG, "Reconnect TLS failed — retrying with backoff")
+            state = SessionState.IDLE
+            startReconnectTimer(backoffMs)
+            return
+        }
+
         startPeerConnection()
+        // Stop the running capturer before re-binding to the new source.
+        // Prevents nativeAdaptFrame from pushing frames into a disposed source.
+        capturer?.stopCapture()
+        capturer?.let { c ->
+            c.initialize(surfaceTextureHelper!!, context, videoSource!!.getCapturerObserver())
+            c.startCapture(captureWidth, captureHeight, 60)
+        }
         sendOffer()
+    }
+
+    /// Update the Mac's host/port used for reconnection (e.g. after re-discovery).
+    public fun updateHostPort(newHost: String, newPort: Int) {
+        host = newHost
+        port = newPort
+        Log.d(TAG, "Updated reconnect target to $host:$port")
     }
 
     private fun sendSessionStopped(reason: String) {
@@ -329,13 +384,15 @@ class ShareSession private constructor(
 
         peerConnection = newPc
 
-        // Video source and track: kept alive across reconnects.
-        if (videoSource == null) {
-            videoSource = peerConnectionFactory!!.createVideoSource(true)
-        }
-        if (videoTrack == null) {
-            videoTrack = peerConnectionFactory!!.createVideoTrack("android_video", videoSource!!)
-        }
+        // Video source and track: always recreated on reconnect so the new
+        // encoder emits a fresh keyframe on its first frame. PeerConnectionFactory
+        // is kept alive; only source/track are disposed and replaced.
+        val oldSource = videoSource
+        val oldTrack = videoTrack
+        videoSource = peerConnectionFactory!!.createVideoSource(true)
+        videoTrack = peerConnectionFactory!!.createVideoTrack("android_video", videoSource!!)
+        oldSource?.dispose()
+        oldTrack?.dispose()
         val sender = peerConnection!!.addTrack(videoTrack!!, listOf("android_stream"))
 
         // Configure encoder: up to 2160p, 60 FPS, 4–12 Mbps
@@ -523,6 +580,7 @@ class ShareSession private constructor(
                         pendingRemoteCandidates.forEach { peerConnection?.addIceCandidate(it) }
                         pendingRemoteCandidates.clear()
                         state = SessionState.LIVE
+                        wasSharingBeforeLoss = true
                         Log.d(TAG, "Answer applied — state=LIVE thread=${Thread.currentThread().name}")
                     }
                 }
@@ -559,6 +617,7 @@ class ShareSession private constructor(
 
     private fun tearDown() {
         Log.d(TAG, "tearDown() thread=${Thread.currentThread().name} state=$state")
+        wasSharingBeforeLoss = false
         stopStats()
 
         displayListener?.let { displayManager?.unregisterDisplayListener(it) }
@@ -649,7 +708,6 @@ class ShareSession private constructor(
             client.stopReceiving()
             client.close()
             tlsClient = null
-            stop()
             false
         }
     }

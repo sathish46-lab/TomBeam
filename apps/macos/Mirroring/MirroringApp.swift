@@ -1,6 +1,7 @@
 import SwiftUI
 import os
 import WebRTC
+import Network
 
 /// Handles incoming screen-share sessions from paired Android clients.
 /// Delegates to MirroringSessionReceiver for WebRTC peer connection management.
@@ -42,9 +43,16 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     /// Connecting timeout: no first frame within 10 s => lost.
     private var connectingTimeoutTimer: Timer?
 
-    /// Automatic reconnect retry state (max 3 attempts, every 2 s).
+    /// Monitors Wi-Fi reachability. When Wi-Fi returns, resets to idle so a
+    /// new offer from the phone is accepted.
+    private var pathMonitor: NWPathMonitor?
+    private var pathMonitorQueue = DispatchQueue(label: "com.mirroring.macos.network")
+
+    /// Automatic reconnect retry state (tied to network, backoff, 2-minute cap).
     private var reconnectAttempts = 0
-    private let maxReconnectAttempts = 3
+    private let maxReconnectAttempts = 0 // 0 = unlimited (network-tied)
+    private var reconnectStartTime: Date? = nil
+    private let maxReconnectTotalInterval: TimeInterval = 120 // 2 minutes
     private var reconnectTimer: Timer?
 
     /// Whether a frame has ever been decoded in the current session.
@@ -69,6 +77,28 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
             self?.setVideoAspectRatio(size.width / size.height)
         }
         startStaleFrameMonitor()
+        startPathMonitor()
+    }
+
+    /// Monitors Wi-Fi reachability. When Wi-Fi returns, reset to idle so a new
+    /// offer from the phone is accepted. The phone drives all offers.
+    private func startPathMonitor() {
+        pathMonitor = NWPathMonitor()
+        pathMonitor?.pathUpdateHandler = { [weak self] path in
+            guard path.usesInterfaceType(.wifi) else { return }
+            if path.status == .satisfied {
+                os_log("MirroringSessionHandler: Wi-Fi returned, resetting to idle",
+                       log: Self.log, type: .info)
+                DispatchQueue.main.async {
+                    self?.goIdle()
+                }
+            }
+        }
+        pathMonitor?.start(queue: pathMonitorQueue)
+    }
+
+    deinit {
+        pathMonitor?.cancel()
     }
 
     /// Called when a remote video track is added; updates the tracked aspect ratio.
@@ -187,18 +217,25 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         goIdle()
     }
 
-    /// Schedule an automatic reconnect (max 3 attempts, every 2 s).
+    /// Schedule an automatic reconnect with exponential backoff, capped at
+    /// 2 minutes. After the cap, only a manual Reconnect button can restart.
     private func scheduleReconnect() {
-        guard reconnectAttempts < maxReconnectAttempts else {
-            os_log("MirroringSessionHandler: max reconnect attempts reached",
+        // If we've been retrying for more than 2 minutes, stop auto-retrying.
+        if let start = reconnectStartTime,
+           Date().timeIntervalSince(start) > maxReconnectTotalInterval {
+            os_log("MirroringSessionHandler: reconnect budget (2 min) exhausted",
                    log: Self.log, type: .info)
             return
         }
-        reconnectTimer?.invalidate()
+        if reconnectStartTime == nil {
+            reconnectStartTime = Date()
+        }
         reconnectAttempts += 1
-        os_log("MirroringSessionHandler: scheduling reconnect attempt %{public}d/%{public}d",
-               log: Self.log, type: .info, reconnectAttempts, maxReconnectAttempts)
-        reconnectTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: false) { [weak self] _ in
+        let backoff = min(pow(2.0, Double(reconnectAttempts - 1)) * 2.0, 30.0)
+        os_log("MirroringSessionHandler: scheduling reconnect attempt %{public}d (backoff %{public}.1fs)",
+               log: Self.log, type: .info, reconnectAttempts, backoff)
+        reconnectTimer?.invalidate()
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval: backoff, repeats: false) { [weak self] _ in
             self?.onReconnect?()
         }
     }
@@ -207,6 +244,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         reconnectTimer?.invalidate()
         reconnectTimer = nil
         reconnectAttempts = 0
+        reconnectStartTime = nil
     }
 
     /// Start the 10 s connecting timeout. If no first frame arrives within

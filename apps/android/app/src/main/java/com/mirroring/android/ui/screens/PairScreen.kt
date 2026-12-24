@@ -4,8 +4,10 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +34,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.mirroring.android.R
+import com.mirroring.android.BuildConfig
+import com.mirroring.android.domain.CheckCode
 import com.mirroring.android.ui.components.LoadingMessage
 import com.mirroring.android.ui.components.PrimaryButton
 import com.mirroring.android.ui.components.SecondaryButton
@@ -50,6 +54,8 @@ fun PairScreen(
     onPrimaryAction: () -> Unit,
     onEnterCode: () -> Unit,
     onDone: () -> Unit,
+    onConfirmFingerprint: () -> Unit = {},
+    onCancelFingerprint: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
@@ -95,13 +101,17 @@ fun PairScreen(
                     )
                 }
 
-                is PairUiState.Connected -> StateMessage(
-                    icon = Icons.Filled.CheckCircle,
-                    iconTint = palette.success,
-                    title = stringResource(R.string.pair_connected_title, state.macName),
-                    body = stringResource(R.string.pair_connected_body),
-                    primaryLabel = stringResource(R.string.common_done),
-                    onPrimary = onDone,
+                is PairUiState.Connected -> PairConnectedContent(
+                    macName = state.macName,
+                    checkCode = state.checkCode,
+                    onDone = onDone,
+                    modifier = Modifier.widthIn(max = 360.dp),
+                )
+
+                is PairUiState.VerifyingFingerprint -> PairFingerprintConfirmContent(
+                    observedFingerprint = state.observedFingerprint,
+                    onConfirm = onConfirmFingerprint,
+                    onCancel = onCancelFingerprint,
                     modifier = Modifier.widthIn(max = 360.dp),
                 )
             }
@@ -177,12 +187,146 @@ private fun PairEmptyContent(
             onClick = onScan,
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(12.dp))
-        SecondaryButton(
-            text = stringResource(R.string.pair_enter_code_action),
-            onClick = onEnterCode,
+        if (BuildConfig.MIRRORING_ALLOW_MANUAL_PAIRING) {
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton(
+                text = stringResource(R.string.pair_enter_code_action),
+                onClick = onEnterCode,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PairConnectedContent(
+    macName: String,
+    checkCode: String,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPalette.current
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = null,
+                tint = palette.success,
+                modifier = Modifier.size(48.dp),
+            )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = stringResource(R.string.pair_connected_title, macName),
+            style = MaterialTheme.typography.titleLarge,
+            color = palette.text,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.pair_connected_body),
+            style = MaterialTheme.typography.bodyLarge,
+            color = palette.textSecondary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(24.dp))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = stringResource(R.string.check_code_label),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = checkCode,
+                style = MaterialTheme.typography.bodyLarge,
+                color = palette.text,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.check_code_example),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary,
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+        PrimaryButton(
+            text = stringResource(R.string.common_done),
+            onClick = onDone,
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+private fun PairFingerprintConfirmContent(
+    observedFingerprint: String,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPalette.current
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Lock,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = stringResource(R.string.pair_verify_fingerprint_title),
+            style = MaterialTheme.typography.titleLarge,
+            color = palette.text,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.pair_verify_fingerprint_body),
+            style = MaterialTheme.typography.bodyLarge,
+            color = palette.textSecondary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(24.dp))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = stringResource(R.string.pair_fingerprint_label),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = observedFingerprint,
+                style = MaterialTheme.typography.bodyLarge,
+                color = palette.text,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.pair_fingerprint_example),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary,
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+        ) {
+            SecondaryButton(
+                text = stringResource(R.string.common_cancel),
+                onClick = onCancel,
+                modifier = Modifier.widthIn(max = 160.dp),
+            )
+            PrimaryButton(
+                text = stringResource(R.string.common_confirm),
+                onClick = onConfirm,
+                modifier = Modifier.widthIn(max = 160.dp),
+            )
+        }
     }
 }
 
@@ -251,7 +395,7 @@ private fun PairErrorDarkPreview() = PairPreview(PairUiState.Error(PairErrorKind
 
 @Preview(name = "Pair - Connected - Dark", showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
-private fun PairConnectedDarkPreview() = PairPreview(PairUiState.Connected("Example Mac"))
+private fun PairConnectedDarkPreview() = PairPreview(PairUiState.Connected("Example Mac", "547-816-008"))
 
 @Preview(name = "Pair - Empty - Light", showBackground = true, widthDp = 390, heightDp = 844)
 @Composable

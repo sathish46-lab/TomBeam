@@ -14,7 +14,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -27,8 +29,12 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mirroring.android.discovery.DiscoveredService
 import com.mirroring.android.discovery.NsdDiscovery
+import com.mirroring.android.domain.DiscoveredMac
 import com.mirroring.android.domain.PairedDevice
+import com.mirroring.android.domain.PairingTargetResolver
 import com.mirroring.android.domain.PairingViewModel
+import com.mirroring.android.network.NetworkMonitor
+import com.mirroring.android.screen.session.ShareSession
 import com.mirroring.android.ui.screens.HomeScreen
 import com.mirroring.android.ui.screens.MirroringScreen
 import com.mirroring.android.ui.screens.PairScreen
@@ -41,6 +47,7 @@ import com.mirroring.android.ui.state.MirroringMode
 import com.mirroring.android.ui.state.MirroringUiState
 import com.mirroring.android.ui.state.PairUiState
 import com.mirroring.android.ui.state.PairedShareInfo
+import com.mirroring.android.usb.UsbTunnelManager
 import com.mirroring.android.ui.theme.MirroringTheme
 
 @Composable
@@ -70,9 +77,13 @@ fun MirroringApp() {
         val pairViewModel = remember { PairingViewModel.create(context) }
         val discovery = remember { NsdDiscovery(context) }
         val services = remember { mutableStateMapOf<String, DiscoveredService>() }
+        val usbTunnelManager = remember { UsbTunnelManager() }
+        var usbSignalingHost by remember { mutableStateOf<String?>(null) }
         val scope = rememberCoroutineScope()
         var pairedDevicesMap by remember { mutableStateOf(emptyMap<String, PairedDevice>()) }
         var sharingDeviceId by remember { mutableStateOf<String?>(null) }
+        var autoStartSharing by remember { mutableStateOf(false) }
+        var pairManualEntry by remember { mutableStateOf(false) }
         val pairedDevices = pairedDevicesMap.entries.map { entry ->
             DeviceSummary(entry.key, entry.value.name, DeviceStatus.Paired)
         }
@@ -94,6 +105,33 @@ fun MirroringApp() {
             onDispose { discovery.shutdown() }
         }
 
+        // Wi-Fi recovery: when the network returns, re-offer if a session was
+        // active. The stored host/port in ShareSession is used (same LAN, IP
+        // typically unchanged across a brief Wi-Fi toggle).
+        val networkMonitor = remember {
+            NetworkMonitor(context) {
+                if (ShareSession.isSharing()) {
+                    ShareSession.attemptReconnect()
+                }
+            }
+        }
+        DisposableEffect(networkMonitor) {
+            networkMonitor.start()
+            onDispose { networkMonitor.stop() }
+        }
+
+        // Probe the USB reverse tunnel once at startup. When `adb reverse` is
+        // active on the Mac, the phone reaches the TLS server at 127.0.0.1
+        // regardless of Wi-Fi discovery; paired fingerprints are unchanged so no
+        // re-pairing is needed between Wi-Fi and USB.
+        LaunchedEffect(Unit) {
+            scope.launch {
+                usbSignalingHost = withContext(Dispatchers.IO) {
+                    usbTunnelManager.signalingHost()
+                }.takeIf { it.isNotEmpty() }
+            }
+        }
+
         val homeState: HomeUiState = if (pairedDevices.isEmpty()) {
             HomeUiState.Empty
         } else {
@@ -108,18 +146,59 @@ fun MirroringApp() {
             }
         }
 
+        val submitPairing: (com.mirroring.android.network.QrPayload) -> Unit = { payload ->
+            scope.launch {
+                val usbHost = withContext(Dispatchers.IO) {
+                    usbTunnelManager.signalingHost()
+                }
+                usbSignalingHost = usbHost.ifEmpty { null }
+                val discovered = services.values.map {
+                    DiscoveredMac(it.macDeviceId, it.host, it.port)
+                }
+                val target = PairingTargetResolver.resolve(payload, discovered, usbHost)
+                if (target != null) {
+                    android.util.Log.i(
+                        "MirroringPair",
+                        "submitPairing: host=${target.host} port=${target.port} useUsb=${usbHost.isNotEmpty()} manualEntry=${payload.macDeviceId.isEmpty()}",
+                    )
+                    val normalized = if (payload.macDeviceId.isEmpty()) {
+                        payload.copy(macDeviceId = target.macDeviceId)
+                    } else {
+                        payload
+                    }
+                    pairViewModel.pair(target.host, target.port, normalized)
+                } else {
+                    android.util.Log.e(
+                        "MirroringPair",
+                        "submitPairing: no target useUsb=${usbHost.isNotEmpty()} payloadMacDeviceId=${payload.macDeviceId} servicesCount=${services.size}",
+                    )
+                    pairViewModel.macNotFound()
+                }
+            }
+        }
+
         NavHost(navController = navController, startDestination = "home") {
             composable("home") {
                 HomeScreen(
                     state = homeState,
                     onPair = { navController.navigate("pair") },
                     onStartSharing = { device ->
-                        sharingDeviceId = device.id
-                        navController.navigate("mirroring/${MirroringMode.Sharing.name}") {
-                            popUpTo("mirroring/${MirroringMode.Sharing.name}") { inclusive = true }
+                        scope.launch {
+                            val usbHost = withContext(Dispatchers.IO) {
+                                usbTunnelManager.signalingHost()
+                            }
+                            usbSignalingHost = usbHost.ifEmpty { null }
+                            sharingDeviceId = device.id
+                            autoStartSharing = true
+                            navController.navigate("mirroring/${MirroringMode.Sharing.name}") {
+                                popUpTo("mirroring/${MirroringMode.Sharing.name}") { inclusive = true }
+                            }
                         }
                     },
-                    onOpenMirroringStatus = { navController.navigate("mirroring/${MirroringMode.Sharing.name}") },
+                    onOpenMirroringStatus = {
+                        autoStartSharing = false
+                        navController.navigate("mirroring/${MirroringMode.Sharing.name}")
+                    },
                     onOpenSettings = { navigateToTopLevel("settings") },
                     onRetry = {},
                 )
@@ -129,41 +208,40 @@ fun MirroringApp() {
                 PairScreen(
                     state = uiState,
                     onBack = { navController.popBackStack() },
-                    onPrimaryAction = { navController.navigate("qr_scan") },
-                    onEnterCode = { navController.navigate("qr_scan_manual") },
+                    onPrimaryAction = {
+                        if (uiState is PairUiState.Error && pairManualEntry) {
+                            navController.navigate("qr_scan_manual")
+                        } else {
+                            pairManualEntry = false
+                            navController.navigate("qr_scan")
+                        }
+                    },
+                    onEnterCode = {
+                        if (BuildConfig.MIRRORING_ALLOW_MANUAL_PAIRING) {
+                            pairManualEntry = true
+                            navController.navigate("qr_scan_manual")
+                        }
+                    },
                     onDone = {
                         pairViewModel.done()
                         navController.navigate("home") {
                             popUpTo("home") { inclusive = true }
                         }
                     },
+                    onConfirmFingerprint = { pairViewModel.confirmFingerprint() },
+                    onCancelFingerprint = { pairViewModel.cancelFingerprint() },
                 )
             }
             composable("qr_scan") {
                 QrScanScreen(
-                    onResult = { payload ->
-                        payload.macDeviceId?.let { macDeviceId ->
-                            val service = services[macDeviceId]
-                            service?.let { s ->
-                                pairViewModel.pair(s.host, s.port, payload)
-                            }
-                        }
-                    },
+                    onResult = submitPairing,
                     onCompleted = { navController.popBackStack() },
                     onBack = { navController.popBackStack() },
-                    isManualEntry = false,
                 )
             }
             composable("qr_scan_manual") {
                 QrScanScreen(
-                    onResult = { payload ->
-                        payload.macDeviceId?.let { macDeviceId ->
-                            val service = services[macDeviceId]
-                            service?.let { s ->
-                                pairViewModel.pair(s.host, s.port, payload)
-                            }
-                        }
-                    },
+                    onResult = submitPairing,
                     onCompleted = { navController.popBackStack() },
                     onBack = { navController.popBackStack() },
                     isManualEntry = true,
@@ -187,9 +265,10 @@ fun MirroringApp() {
                     val pd = pairedDevicesMap[deviceId]
                     val svc = services[deviceId]
                     if (pd != null) {
+                        val usbHost = usbSignalingHost.orEmpty()
                         sharingDevice = PairedShareInfo(
-                            host = svc?.host ?: "",
-                            port = svc?.port ?: 0,
+                            host = if (usbHost.isNotEmpty()) usbHost else svc?.host.orEmpty(),
+                            port = if (usbHost.isNotEmpty()) UsbTunnelManager.TLS_SERVER_PORT else svc?.port ?: 0,
                             macDeviceId = svc?.macDeviceId ?: deviceId,
                             deviceId = deviceId,
                             deviceName = pd.name,
@@ -210,6 +289,8 @@ fun MirroringApp() {
                     onStop = {},
                     sharingDevice = sharingDevice,
                     pairViewModel = pairViewModel,
+                    autoStart = autoStartSharing,
+                    onAutoStartConsumed = { autoStartSharing = false },
                 )
             }
             composable("settings") {

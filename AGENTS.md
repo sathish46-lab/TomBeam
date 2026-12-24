@@ -25,10 +25,10 @@ Messages: `device_announce`, `pair_request`, `pair_result`, `session_offer`, `se
 Every message has `type`, `version`, `device_id`; session messages add `session_id`.
 
 ## Pairing and security
-- Pairing is QR only OR manual check code: Mac shows a QR code holding its certificate fingerprint and a one-time token, plus a 9-digit check code grouped 3-3-3 (e.g. 123-456-789). The phone can either scan the QR or type the check code manually.
+- Pairing is QR only: Mac shows a QR code holding its certificate fingerprint and a one-time token. The 9-digit manual check-code path is disabled by default (build flag `MIRRORING_ALLOW_MANUAL_PAIRING` off). The check code shown under the QR is derived from `SHA-256(token ‖ fingerprint)` grouped 3-3-3 (e.g. 123-456-789) for visual confirmation only; it is not a pairing path.
 - Use TLS (wss) with a pinned certificate. Reject unpaired devices. Store keys in Keychain / Android Keystore.
 - The pairing token is single-use and expires in 60 s; max 5 failed pairing attempts.
-- Manual check code entry skips certificate pinning (the check code match provides verification); QR scan uses full pinning.
+- QR scan uses full pinning; manual check-code entry (when the build flag is on) skips certificate pinning (the check code match provides verification).
 
 ## Platform rules
 - Android: ask MediaProjection consent every session, then run a foreground service of type `mediaProjection`. Stop cleanly when the system ends capture. Handle rotation. Capture audio via `AudioPlaybackCaptureConfiguration` on the MediaProjection; ask `RECORD_AUDIO` only when sharing starts; never request audio focus; blocked apps yield silence (detect a few seconds of zero samples).
