@@ -17,6 +17,10 @@ val hasReleaseSigning =
         !keystorePassword.isNullOrBlank() &&
         !keyAliasName.isNullOrBlank()
 
+val debugKsPass: String? = System.getenv("MIRROR_KS_PASS")
+val debugKeyAlias: String? = System.getenv("MIRROR_KEY_ALIAS")
+val hasDebugSigning = !debugKsPass.isNullOrBlank() && !debugKeyAlias.isNullOrBlank()
+
 android {
     namespace = "com.mirroring.android"
     compileSdk = 36
@@ -42,6 +46,15 @@ android {
                 keyPassword = keystorePassword
             }
         }
+        named("debug") {
+            if (hasDebugSigning) {
+                val home = System.getenv("HOME") ?: System.getProperty("user.home")
+                storeFile = file("$home/.mirroring-signing/release.jks")
+                storePassword = debugKsPass
+                keyAlias = debugKeyAlias
+                keyPassword = debugKsPass
+            }
+        }
     }
 
     buildTypes {
@@ -50,6 +63,11 @@ android {
             isShrinkResources = false
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
+            }
+        }
+        debug {
+            if (hasDebugSigning) {
+                signingConfig = signingConfigs.getByName("debug")
             }
         }
     }

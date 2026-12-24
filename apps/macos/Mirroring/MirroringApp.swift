@@ -8,6 +8,7 @@ import Network
 final class MirroringSessionHandler: NSObject, ObservableObject {
 
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringSession")
+    private static let testLog = OSLog(subsystem: "com.mirroring.macos", category: "TestState")
 
     var receiver: MirroringSessionReceiver?
     weak var videoView: RTCMTLNSVideoView?
@@ -37,6 +38,16 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     /// Video aspect ratio (width / height) of the remote stream, for window fit.
     @Published var videoAspectRatio: CGFloat = 9.0 / 16.0
 
+    /// Actual decoded video size (WxH) from frames, not packets. 0x0 when idle.
+    var videoSize: CGSize = .zero
+
+    /// Media transport mode: wifi (WebRTC over network), usb (real USB media path),
+    /// or none (idle). Not the signaling address.
+    var connectionMode: ConnectionMode = .none
+
+    /// Current session id (first 8 chars logged in TESTSTATE).
+    var sessionId: String? = nil
+
     /// Monitors frame staleness: no frame for 3 s => lost.
     private var staleFrameTimer: Timer?
 
@@ -47,6 +58,9 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     /// new offer from the phone is accepted.
     private var pathMonitor: NWPathMonitor?
     private var pathMonitorQueue = DispatchQueue(label: "com.mirroring.macos.network")
+
+    /// TESTSTATE log timer: fires every 1 s while the app runs.
+    private var testStateTimer: Timer?
 
     /// Automatic reconnect retry state (tied to network, backoff, 2-minute cap).
     private var reconnectAttempts = 0
@@ -68,6 +82,13 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         case lost
     }
 
+    /// Media transport mode for TESTSTATE logging.
+    enum ConnectionMode: String {
+        case wifi
+        case usb
+        case none
+    }
+
     override init() {
         super.init()
         videoSizeObserver.onSize = { [weak self] size in
@@ -75,9 +96,11 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
             os_log("MirroringSessionHandler: video size %{public}.0fx%{public}.0f",
                    log: Self.log, type: .info, size.width, size.height)
             self?.setVideoAspectRatio(size.width / size.height)
+            self?.videoSize = size
         }
         startStaleFrameMonitor()
         startPathMonitor()
+        startTestStateTimer()
     }
 
     /// Monitors Wi-Fi reachability. When Wi-Fi returns, reset to idle so a new
@@ -99,6 +122,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
 
     deinit {
         pathMonitor?.cancel()
+        stopTestStateTimer()
     }
 
     /// Called when a remote video track is added; updates the tracked aspect ratio.
@@ -140,6 +164,9 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         hasReceivedFrame = false
         lastFrameTimeMs = 0
         framesPerSecond = 0
+        connectionMode = .none
+        sessionId = nil
+        videoSize = .zero
         DispatchQueue.main.async {
             self.receiverState = .idle
             self.debugStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
@@ -162,6 +189,8 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
             // renderer before creating a new one. Clear videoView so the new
             // renderer is bound from makeNSView, not a stored property.
             goIdle()
+            connectionMode = .wifi
+            sessionId = json["session_id"] as? String
             let newReceiver = makeReceiver()
             receiver = newReceiver
             DispatchQueue.main.async {
@@ -265,6 +294,31 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     private func stopConnectingTimeout() {
         connectingTimeoutTimer?.invalidate()
         connectingTimeoutTimer = nil
+    }
+
+    // MARK: - TESTSTATE log timer
+
+    /// Starts a 1-second timer that logs TESTSTATE while the app runs.
+    /// Logs while idle and is cancelled only at teardown (deinit).
+    private func startTestStateTimer() {
+        stopTestStateTimer()
+        testStateTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let sessionShort = self.sessionId.map { String($0.prefix(8)) } ?? "none"
+            os_log("TESTSTATE state=%{public}@ mode=%{public}@ fps=%{public}d size=%{public}dx%{public}d session=%{public}@",
+                   log: Self.testLog, type: .info,
+                   self.receiverState.rawValue,
+                   self.connectionMode.rawValue,
+                   self.framesPerSecond,
+                   Int(self.videoSize.width),
+                   Int(self.videoSize.height),
+                   sessionShort)
+        }
+    }
+
+    private func stopTestStateTimer() {
+        testStateTimer?.invalidate()
+        testStateTimer = nil
     }
 
     // MARK: - Stale frame monitor
