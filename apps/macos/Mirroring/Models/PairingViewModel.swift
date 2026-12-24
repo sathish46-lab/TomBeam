@@ -47,7 +47,7 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
         refreshPairedDevices()
     }
 
-    /// Set the session handler for WebRTC session messages.
+    /// Set the session handler for raw-media session messages.
     func setSessionHandler(_ handler: MirroringSessionHandler) {
         self.sessionHandler = handler
     }
@@ -132,8 +132,9 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     /// Called by the TLS server when a session message arrives from a paired client.
     func server(_ server: TLSServer,
                 didReceiveSessionMessage text: String,
-                from deviceId: String) {
-        sessionHandler?.handleSignalingMessage(text, from: deviceId)
+                from deviceId: String,
+                remoteHost: String?) {
+        sessionHandler?.handleSignalingMessage(text, from: deviceId, remoteHost: remoteHost)
     }
 
     func generateCode() {

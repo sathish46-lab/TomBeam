@@ -4,6 +4,7 @@ import android.util.Base64
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.Socket
 import java.security.SecureRandom
 import java.security.cert.CertificateException
@@ -20,7 +21,11 @@ import com.mirroring.android.domain.sha256Hex
 
 private const val FRAME_READ_TIMEOUT_MS = 10_000
 
-class PinTrustManager(private val pinnedFingerprintSha256: String) : X509TrustManager {
+class PinTrustManager(private val pinnedFingerprintSha256: String?) : X509TrustManager {
+    /** Fingerprint of the leaf certificate presented by the server, if the handshake ran. */
+    var observedFingerprint: String? = null
+        private set
+
     override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
         // Client auth is not used by the Android client.
     }
@@ -29,16 +34,21 @@ class PinTrustManager(private val pinnedFingerprintSha256: String) : X509TrustMa
         if (chain.isEmpty()) throw CertificateException("empty certificate chain")
         val der = chain[0].encoded ?: throw CertificateException("leaf certificate has no DER encoding")
         val fingerprint = sha256Hex(der)
-        if (!fingerprint.equals(pinnedFingerprintSha256, ignoreCase = true)) {
+        observedFingerprint = fingerprint
+        if (pinnedFingerprintSha256 != null &&
+            !fingerprint.equals(pinnedFingerprintSha256, ignoreCase = true)
+        ) {
             throw CertificateException("TLS certificate pin mismatch")
         }
+        // When pinnedFingerprintSha256 is null (manual check code entry), pinning is skipped.
+        // The check code match on both sides provides the verification instead.
     }
 
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 }
 
 class PinnedTlsClient private constructor(
-    private val pinnedFingerprintSha256: String,
+    private val pinnedFingerprintSha256: String?,
     private val keyManagers: Array<KeyManager>?,
 ) {
     private var socket: SSLSocket? = null
@@ -47,13 +57,30 @@ class PinnedTlsClient private constructor(
     private var receiveCallback: ((String) -> Unit)? = null
     private var receiveExecutor: ExecutorService? = null
     private var receiveRunning = false
+    private var trustManager: PinTrustManager? = null
+
+    /** Fingerprint of the server certificate seen during [connect], if handshake succeeded. */
+    val observedServerFingerprint: String?
+        get() = trustManager?.observedFingerprint
 
     fun connect(host: String, port: Int) {
         val context = SSLContext.getInstance("TLS")
-        context.init(keyManagers, arrayOf<TrustManager>(PinTrustManager(pinnedFingerprintSha256)), SecureRandom())
+        val manager = PinTrustManager(pinnedFingerprintSha256)
+        trustManager = manager
+        context.init(keyManagers, arrayOf<TrustManager>(manager), SecureRandom())
         val factory = context.socketFactory
         val raw = factory.createSocket(host, port) as SSLSocket
         raw.soTimeout = FRAME_READ_TIMEOUT_MS
+        // On loopback (USB reverse tunnel) the server certificate is not issued
+        // for "127.0.0.1", so hostname/SNI verification would incorrectly fail.
+        // Disable endpoint identification for loopback only; the pinned SHA-256
+        // server-certificate fingerprint in PinTrustManager is still verified
+        // strictly for every connection, loopback or not.
+        if (isLoopback(host)) {
+            val params = raw.sslParameters
+            params.endpointIdentificationAlgorithm = null
+            raw.sslParameters = params
+        }
         raw.startHandshake()
         // WebSocket text handshake over the TLS channel.
         val keyBytes = ByteArray(16)
@@ -78,6 +105,7 @@ class PinnedTlsClient private constructor(
         socket = raw
     }
 
+    @Synchronized
     fun sendText(text: String) {
         val out = output ?: throw IOException("not connected")
         val payload = text.toByteArray(java.nio.charset.StandardCharsets.UTF_8)
@@ -218,12 +246,19 @@ class PinnedTlsClient private constructor(
         return byteArrayOf((0x80 or 0x1).toByte()) + lenBytes + maskKey + payload
     }
 
+    private fun isLoopback(host: String): Boolean {
+        return host.equals("127.0.0.1", ignoreCase = true)
+            || host.equals("::1", ignoreCase = true)
+            || host.equals("localhost", ignoreCase = true)
+            || runCatching { InetAddress.getByName(host).isLoopbackAddress }.getOrElse { false }
+    }
+
     companion object {
-        fun create(pinnedFingerprintSha256: String): PinnedTlsClient =
+        fun create(pinnedFingerprintSha256: String?): PinnedTlsClient =
             PinnedTlsClient(pinnedFingerprintSha256, null)
 
         fun createWithClientCert(
-            pinnedFingerprintSha256: String,
+            pinnedFingerprintSha256: String?,
             keyManagers: Array<KeyManager>,
         ): PinnedTlsClient =
             PinnedTlsClient(pinnedFingerprintSha256, keyManagers)

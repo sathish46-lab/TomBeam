@@ -265,10 +265,17 @@ fun MirroringApp() {
                     val pd = pairedDevicesMap[deviceId]
                     val svc = services[deviceId]
                     if (pd != null) {
+                        val wifiHost = svc?.host.orEmpty()
                         val usbHost = usbSignalingHost.orEmpty()
+                        val host = if (wifiHost.isNotEmpty()) wifiHost else usbHost
+                        val port = if (wifiHost.isNotEmpty()) {
+                            svc?.port ?: 0
+                        } else {
+                            UsbTunnelManager.TLS_SERVER_PORT
+                        }
                         sharingDevice = PairedShareInfo(
-                            host = if (usbHost.isNotEmpty()) usbHost else svc?.host.orEmpty(),
-                            port = if (usbHost.isNotEmpty()) UsbTunnelManager.TLS_SERVER_PORT else svc?.port ?: 0,
+                            host = host,
+                            port = port,
                             macDeviceId = svc?.macDeviceId ?: deviceId,
                             deviceId = deviceId,
                             deviceName = pd.name,

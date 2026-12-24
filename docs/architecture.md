@@ -1,6 +1,6 @@
 # Mirroring — architecture
 
-Status: Phase 0. `AGENTS.md` is the source of truth.
+Status: Transition. Discovery, pairing and TLS signaling are implemented. The media path is being migrated from WebRTC to the raw H.264/HEVC pipeline below. `AGENTS.md` is the source of truth.
 
 ## Scope
 
@@ -9,137 +9,168 @@ LAN-only, view-only screen mirroring with two native apps:
 - Android phone (Kotlin, Jetpack Compose, MediaProjection, minSdk 29, compile/targetSdk 36).
 - macOS (Swift, SwiftUI, ScreenCaptureKit, macOS 14+, Apple Silicon).
 
-Directions, one at a time: Android → Mac first, then Mac → Android. Out of scope for v1: remote touch, audio, clipboard, file transfer, cloud, accounts.
+Directions, one at a time: Android → Mac first, then Mac → Android. Out of scope for v1: remote touch, clipboard, file transfer, cloud, accounts. Audio is in scope: captured with AudioPlaybackCaptureConfiguration on the MediaProjection; blocked apps yield silence.
 
 ## System context
 
 - **Mac** is both the signaling server and the device that advertises itself with Bonjour as `_mirroring._tcp`. Android discovers it with `NsdManager`.
 - **Android** is the signaling client and connects to the Mac on the local network.
-- All traffic stays on the local network. There are no cloud services, no accounts, no STUN/TURN, and no internet relay.
-- Video uses WebRTC's hardware encoder/decoder factories (H.264 first). No separate MediaCodec or VideoToolbox pipeline is written.
+- **Signaling** is JSON over WebSocket (`wss`). No SDP, ICE, STUN or TURN.
+- **Media** is raw H.264/HEVC over encrypted UDP datagrams on Wi-Fi. UDP avoids TCP/WebSocket head-of-line blocking: one lost packet must not stall later frames.
+- **USB** is a separate transport module that carries the same codec and media packet format through the adb tunnel. Removing the USB module must not break Wi-Fi.
+- All traffic stays on the local network. There are no cloud services, accounts, or internet relays.
+
+## Media pipeline (Wi-Fi, raw H.264/HEVC)
+
+### Codec
+
+- H.264 is required: Constrained Baseline or Main profile, no B-frames, 8-bit 4:2:0, max 1920×1080 at 30 FPS, Level 4.0 minimum for 1080p30.
+- HEVC is optional and used only when both peers negotiate it in `session_offer`/`session_answer`. H.264 remains the fallback.
+- Encoding and decoding use hardware: Android `MediaCodec`, macOS `VideoToolbox`.
+- Encoder settings for latency: CBR (`BITRATE_MODE_CBR`), 1–2 s IDR interval, `KEY_LOW_LATENCY` / real-time keys where supported, surface input on Android, `kVTCompressionPropertyKey_RealTime = true`, `AllowFrameReordering = false` on macOS. SPS/PPS precede every IDR.
+- Decoder settings: low-latency mode, immediate presentation, no frame reordering. Drop stale frames instead of building a queue; on unrecoverable loss, wait for the next IDR.
+
+### UDP packet format
+
+- One UDP socket per peer carries video, audio and control packets; packets are multiplexed by a type field.
+- The clear 28-byte header is: version (1), packet type (1: video/audio/ping/pong/keyframe_request), flags (1: keyframe/end-of-frame/config), codec (1), 32-bit sequence, 32-bit timestamp (90 kHz for video, ms for ping/pong), 32-bit SSRC, 32-bit frame sequence, 16-bit fragment index, 16-bit fragment count, 16-bit payload length, reserved (2), all multibyte fields big-endian.
+- H.264 packetization: single NAL unit, STAP-A for SPS/PPS, FU-A for large NAL units. Audio uses its own access-unit framing.
+- Total datagram size is capped at 1200 bytes to avoid IP fragmentation, leaving 1156 bytes for plaintext payload after the 28-byte header and 16-byte GCM tag. Large IDR frames are fragmented and paced rather than dumped in one burst.
+- The phone sends with its offered SSRC. The Mac sends with the reversed SSRC (`offer.ssrc ^ 0xFFFFFFFF`). Each sender keeps one monotonic sequence across all packet types; each receiver validates the peer SSRC, source port, and replay window.
+- Sending is non-blocking. If the sender falls behind, it drops capture frames before encoding and requests/scales quality; it must never block capture, encode, or UI threads.
+
+### Security
+
+- Signaling runs over mTLS (`wss`) with certificate pinning; only paired devices reach session messages.
+- Each session generates a random 256-bit AES key and 32-bit salt, delivered in the TLS-protected `session_offer`; key material is never logged.
+- Every media datagram is encrypted with AES-256-GCM. The 96-bit nonce is `salt(4) || ssrc(4) || sequence(4)` (each big-endian), and the 28-byte clear header is authenticated as AAD.
+- The receiver enforces a replay window, binds the media flow to the session's expected source port (the offer's `media_port`) and signaling-learned host, and discards packets that fail authentication or belong to another session.
+- Keys are single-session. A new session always gets a new key and salt.
+
+### Loss recovery and jitter
+
+- Receiver jitter buffer target: 0–1 frame (about 0–33 ms), drained immediately.
+- Sequence gaps or missing fragments discard the incomplete frame. Because later P-frames depend on a lost frame, the receiver sends `keyframe_request` and drops dependent frames until the next IDR arrives.
+- `keyframe_request` is sent over the authenticated control channel (UDP control packet or TLS signaling) and is rate-limited.
+- Frame pacing avoids Wi-Fi queue bloat. Stale frames are dropped before display rather than queued.
+- A UDP ping/pong control exchange measures media-path RTT for the debug overlay. Latency claims require real-device measurement.
+
+### Audio
+
+- Audio uses the same UDP session and encryption, with its own packet type and timestamps. Its SSRC allocation is finalized when audio is implemented; video must remain unaffected.
+- First codec: AAC-LC, 48 kHz, mono or stereo, about 128 kbps, encoded with Android MediaCodec and decoded with AudioToolbox/AVAudioConverter on macOS. Audio jitter tolerance may be slightly larger than video; presentation timestamps keep audio and video aligned.
+- Android captures with `AudioPlaybackCaptureConfiguration`; blocked apps yield silence, detected after a few seconds of zero samples. The app never requests audio focus.
+
+### USB transport
+
+- The USB module reuses the same codec, packetizer, encryption and decoder/encoder pipeline.
+- Transport is over the adb tunnel (fixed local ports) rather than LAN; the Wi-Fi UDP module must remain independent so removing USB does not break Wi-Fi.
 
 ## Components
 
 ### macOS app (`apps/macos`, XcodeGen, scheme `Mirroring`)
 
 - SwiftUI shell and design system.
-- Bonjour advertiser for `_mirroring._tcp` (Phase 1).
-- WebSocket signaling server over TLS (`wss`), with a server certificate whose fingerprint appears in the pairing QR (Phase 1).
-- Pairing store in Keychain (Phase 1).
-- ScreenCaptureKit capture source (Phase 3) surfaced through the Screen Recording permission state.
-- WebRTC peer session using the SPM `stasel/WebRTC` package (Phase 2/3).
-- Separate video window used when receiving Android video (Phase 2).
+- Bonjour advertiser for `_mirroring._tcp`.
+- TLS WebSocket signaling server with pinned server certificate.
+- Keychain pairing store.
+- Raw media engine: Network.framework UDP sockets, packetizer/encryptor, VideoToolbox H.264/HEVC encoder and decoder, Metal-backed video view, audio decode/playback.
+- ScreenCaptureKit capture source (Mac → Android) with Screen Recording permission state.
+- Separate mirroring window that preserves the sender's aspect ratio.
 
 ### Android app (`apps/android`, Gradle, module `app`)
 
 - Jetpack Compose shell and design system.
-- `NsdManager` discovery of `_mirroring._tcp` (Phase 1).
-- WebSocket signaling client over pinned TLS (Phase 1).
-- Pairing store and device keys in Android Keystore (Phase 1).
-- MediaProjection capture, requested with user consent every session (Phase 2), in a foreground service of type `mediaProjection` with a persistent notification and Stop action.
-- WebRTC peer session using `io.github.webrtc-sdk:android` (Phase 2/3).
-- Video rendering surface for Mac → Android (Phase 3).
+- `NsdManager` discovery of `_mirroring._tcp`.
+- Pinned TLS WebSocket signaling client.
+- Android Keystore device identity and pairing store.
+- MediaProjection capture with consent every session, foreground service of type `mediaProjection`, persistent Stop notification, rotation handling.
+- Raw media engine: MediaCodec H.264/HEVC encoder and decoder, UDP socket and packetizer/encryptor, video SurfaceView/TextureView, audio capture/encode.
+- USB transport module over adb.
 
 ## Signaling protocol
 
-- Transport: JSON text messages over WebSocket (`wss://`), port advertised via Bonjour. Mac is the server.
-- Schema: `shared/protocol/signaling-schema.json` (JSON Schema draft 2020-12).
-- Envelope on every message: `type`, `version`, `device_id`.
-- Session messages additionally require `session_id`: `session_offer`, `session_answer`, `ice_candidate`, `session_started`, `session_stopped`, `connection_failed`.
-- Nine message types in v1: `device_announce`, `pair_request`, `pair_result`, `session_offer`, `session_answer`, `ice_candidate`, `session_started`, `session_stopped`, `connection_failed`.
+- Transport: JSON text messages over WebSocket (`wss`) using pinned TLS; Mac is the server.
+- Schema: `shared/protocol/signaling-schema.json` (JSON Schema draft 2020-12, protocol version 2).
+- Envelope on every message: `type`, `version`, `device_id`. Session messages also require `session_id`.
+- Message types: `device_announce`, `pair_request`, `pair_result`, `session_offer`, `session_answer`, `keyframe_request`, `session_started`, `session_stopped`, `connection_failed`.
 - Message meanings:
-  - `device_announce` — sender presents its name, platform and app version on an existing connection.
-  - `pair_request` — Android sends the scanned one-time token plus its device name and device certificate fingerprint.
-  - `pair_result` — Mac accepts or rejects pairing; rejection carries a reason such as `invalid_token`, `expired_token` or `too_many_attempts`.
-  - `session_offer` / `session_answer` — SDP offer and answer, with the session direction (`android_to_mac` or `mac_to_android`).
-  - `ice_candidate` — host ICE candidate for the session. No STUN/TURN, so only local candidates are expected.
-  - `session_started` — the session is active. `session_stopped` — the session ended, with a reason (`user_stopped`, `capture_stopped`, `permission_revoked`, `peer_disconnected`, `connection_lost`, `error`).
-  - `connection_failed` — a session-level failure with a machine-readable code and a plain-language message.
-- Unknown `type`, wrong `version`, missing `device_id`/`session_id`, or extra fields are protocol errors and are rejected.
-- The QR payload (not a WebSocket message) is defined in the schema as `qr_pairing_payload`: `v`, `mac_device_id`, `fingerprint_sha256`, `token`, `expires_at`. The QR encodes the Mac's certificate fingerprint and a one-time token. Pairing is QR only; there is no PIN fallback.
+  - `device_announce` — name, platform and app version on an existing connection.
+  - `pair_request` / `pair_result` — QR token exchange (single-use, 60 s expiry, max 5 failures); rejection reason is machine-readable.
+  - `session_offer` — sender proposes direction, transport (`wifi` or `usb`), its media UDP `media_port`, video parameters (codec, profile, level, width, height, fps, bitrate, keyframe interval), audio parameters, and the per-session AES-GCM key/salt/SSRC.
+  - `session_answer` — receiver accepts or narrows the media parameters and supplies its own `media_port`.
+  - `keyframe_request` — receiver asks the sender for an IDR after loss or decode failure.
+  - `session_started` / `session_stopped` — session lifecycle with reasons (`user_stopped`, `capture_stopped`, `permission_revoked`, `peer_disconnected`, `connection_lost`, `error`).
+  - `connection_failed` — session-level failure with a code and plain-language message.
+- No `ice_candidate`, SDP blobs, STUN or TURN exist in version 2.
+- Unknown `type`, wrong `version`, missing required fields, or extra fields are protocol errors and close the connection.
+- QR payload (out of band): `v`, `mac_device_id`, `fingerprint_sha256`, `token`, `expires_at`. Pairing is QR only; the derived 9-digit check code is for visual confirmation, not a pairing path (manual entry remains behind the disabled build flag).
 
 ## Security model
 
-- **TLS everywhere:** all signaling runs over `wss`. The Mac presents a server certificate; the pairing QR carries its SHA-256 fingerprint. The Android app pins that certificate fingerprint for the connection and refuses mismatches.
-- **QR-only pairing:** the Mac shows a QR code containing its certificate fingerprint and a one-time token. The token is single-use and expires after 60 seconds. The Mac allows at most 5 failed pairing attempts, after which pairing is locked until a new QR/token is generated. Expired, reused, or unknown tokens fail with `pair_result`.
-- **Device identity and keys:** each app creates a device key pair and self-signed device certificate on first launch and stores it in Android Keystore / macOS Keychain. The Android device certificate fingerprint travels in `pair_request`; the Mac records it as the paired device identity. Post-pairing connections are only accepted from paired devices (device ID plus certificate fingerprint match); unpaired devices are rejected. Exact TLS client-certificate binding is implemented in Phase 1 and covered by unit tests.
-- **Storage:** private keys never leave Keychain / Android Keystore. Paired-device records hold device ID, display name, platform and certificate fingerprint. No account or cloud backup.
-- **Passwords/keystores for the Android release build** come from the environment as required by `AGENTS.md`: `MIRROR_KEYSTORE`, `MIRROR_KS_PASS`, `MIRROR_KEY_ALIAS`. `build.sh` generates and owns `~/.mirroring-signing/`; the keystore is outside the repo and must be backed up. Passwords are never committed.
-- **Failure handling:** protocol violations close the connection; pairing errors return `pair_result` with a reason; session errors send `connection_failed`/`session_stopped`. Logs avoid tokens and key material.
+- **TLS everywhere for signaling:** `wss` with the Mac certificate fingerprint pinned from the QR. Unpaired clients are rejected at the TLS layer outside pairing.
+- **Pairing:** one-time token, 60 s expiry, single use, max 5 failed attempts, lockout until a new code. Check code is derived from `SHA-256(token ‖ fingerprint)`.
+- **Device identity:** each app creates a P-256 key and self-signed certificate on first launch, stored in Android Keystore / macOS Keychain. Device ID is the first 32 hex characters of the certificate SHA-256 fingerprint. Certificates are bound to the TLS handshake and checked against JSON claims.
+- **Media encryption:** AES-256-GCM per datagram with per-session keys, replay protection, and source binding as described above. Key material is never logged.
+- **Storage:** private keys never leave Keychain / Android Keystore. Paired-device records hold device ID, name, platform and certificate fingerprint.
+- **Release signing:** from `MIRROR_KEYSTORE`, `MIRROR_KS_PASS`, `MIRROR_KEY_ALIAS`; build script owns `~/.mirroring-signing/` outside the repo.
+- **Failure handling:** protocol violations close the connection; session errors send `connection_failed`/`session_stopped`; logs avoid tokens and key material.
 
-## Direction 1: Android → Mac (Phase 2)
+## Direction 1: Android → Mac
 
-1. Android requests MediaProjection consent every time a session starts. Without consent no capture starts; the UI reports the denied-consent error.
-2. Android starts a foreground service of type `mediaProjection` with a persistent notification containing a Stop action. Android shows the sharing status screen (privacy note, Stop button); the phone does not display its own video.
-3. Android captures the display (rotated correctly; handle configuration changes), hands frames to WebRTC's hardware H.264 encoder, and streams to the Mac over the LAN.
-4. If the system ends capture (revoked consent, another app takes over, service stopped), the MediaProjection callback tears the session down cleanly, notifies the Mac with `session_stopped`, stops the foreground service and removes the notification.
-5. The Mac receives the stream and displays the phone video in its own window, preserving the phone's aspect ratio. The Mac's Mirroring screen shows that it is receiving from the phone. Debug overlay shows FPS, bitrate and RTT from real measurements.
-6. Signaling stays available on the existing WebSocket for offer/answer/ICE; no STUN/TURN servers are used.
+1. Android requests MediaProjection consent every session; denied consent reports an error and starts no capture.
+2. Android starts a `mediaProjection` foreground service with a persistent Stop notification and shows sharing status.
+3. Android captures the display and AudioPlaybackCapture audio, encodes H.264 with MediaCodec using low-latency CBR settings, packetizes, encrypts and sends UDP datagrams to the Mac's advertised media port.
+4. Mac negotiates via `session_offer`/`session_answer`, receives UDP, decrypts/authenticates, decodes with VideoToolbox and renders in its own aspect-ratio-preserving window. The Mac shows receiving status and a live FPS/bitrate/RTT overlay.
+5. On capture end, revocation, Stop, or connection loss, the session stops cleanly, notifies the peer, and tears down service/notification/sockets.
+6. The receiver sends `keyframe_request` on loss; stale frames are dropped.
 
-## Direction 2: Mac → Android (Phase 3)
+## Direction 2: Mac → Android
 
-1. The Mac checks Screen Recording permission. If denied, the Mac Mirroring screen shows the permission callout with an "Open System Settings" button that deep-links to the Screen Recording pane. No capture starts while denied.
-2. When granted, the Mac captures with ScreenCaptureKit, encodes with WebRTC's hardware H.264 encoder (VideoToolbox) and sends the stream to the paired Android phone.
-3. The Mac shows sharing status (peer name, "Sharing this Mac's screen", Screen Recording: Allowed, Stop button). The Mac does not show its own captured video; the video is shown on the phone.
-4. The Android phone displays the Mac's video with correct aspect ratio, a Stop button and the debug overlay (FPS, bitrate, RTT from real measurements).
-5. If permission is revoked or capture stops, the Mac ends the session cleanly and notifies the phone with `session_stopped` (reason `permission_revoked` or `capture_stopped`).
+1. Mac checks Screen Recording permission; if denied, shows the permission callout with an Open System Settings button and captures nothing.
+2. When granted, Mac captures with ScreenCaptureKit, encodes H.264 with VideoToolbox (real-time, no reordering, CBR), packetizes/encrypts and sends UDP datagrams to the phone.
+3. Mac shows sharing status (peer name, Screen Recording: Allowed, Stop button) without showing its own video.
+4. Android receives the encrypted UDP stream, decodes with MediaCodec and displays the Mac screen with correct aspect ratio, Stop button and FPS/bitrate/RTT overlay.
+5. Revoked permission or stopped capture ends the session cleanly and sends `session_stopped` with the appropriate reason.
 
 ## Discovery
 
-- Mac advertises `_mirroring._tcp` via Bonjour; the advertised service includes the signaling port. Android browses with `NsdManager`.
-- The Mac's Info.plist carries `NSLocalNetworkUsageDescription` and `NSBonjourServices = ["_mirroring._tcp"]`; Android's manifest adds network permissions when networking lands in Phase 1 (not in Phase 0).
-- Discovery only finds candidates. Actual connections still require TLS pinning and pairing checks.
+- Mac advertises `_mirroring._tcp` with Bonjour; the advertised service includes the signaling port. Android browses with `NsdManager`.
+- Mac Info.plist carries `NSLocalNetworkUsageDescription` and `NSBonjourServices = ["_mirroring._tcp"]`.
+- Discovery only finds candidates. Connections still require TLS pinning and pairing. The peer IP used for UDP media is taken from the authenticated signaling connection, not trusted from JSON.
+
+## Performance and latency targets
+
+- 1080p max, 30 FPS, 4–8 Mbps; H.264 required, HEVC optional by negotiation.
+- No B-frames, CBR, no TCP for Wi-Fi media, datagrams <= 1200 bytes, paced fragments, 0–1 frame video jitter buffer.
+- Non-blocking capture, encode, send and receive paths; drop stale frames; bounded queues; never block UI or capture threads.
+- Recover from packet loss with IDR requests; measure latency on real devices with the debug overlay (FPS, bitrate, media RTT). Do not claim unmeasured latency numbers.
 
 ## Phases
 
-- **Phase 0 (this phase):** docs, design, protocol schema, both app shells with UI states/previews, appearance persistence, icons, pinned dependencies (WebRTC declared), `./build.sh` passing. No networking, capture, or unit tests yet. Runtime shows honest Empty states; navigation works; backend actions are inert.
-- **Phase 1:** discovery and QR-only pairing, TLS pinning, device key/cert storage, protocol codec, unit tests for protocol parsing and pairing. Pair code state (QR rendering, countdown) and camera scanning.
-- **Phase 2:** Android → Mac video. MediaProjection consent, foreground service + notification, WebRTC host candidate session, Mac video window, debug overlay.
-- **Phase 3:** Mac → Android video. ScreenCaptureKit, Screen Recording permission state with Settings deep link, phone video view, debug overlay.
-- **Phase 4:** reconnect, rotation, adaptive quality, polish. Targets: 1080p max, 30 FPS, 4–8 Mbps. Measure latency on real devices; no unmeasured numbers.
-
-## Performance targets
-
-- Resolution capped at 1080p, 30 FPS, 4–8 Mbps.
-- Hardware encoder/decoder through WebRTC factories, H.264 first.
-- Debug overlay reports FPS, bitrate and RTT from the live session. Latency is measured on real devices before any claim is made.
+- **Phase 0:** docs, design, protocol, empty apps, `./build.sh` passing.
+- **Phase 1:** discovery and pairing (QR only, TLS pinning, Keystore/Keychain identity, protocol parsing, unit tests). Implemented in the tree.
+- **Phase 2:** Android → Mac raw H.264 pipeline: UDP media transport, encryption, packetizer, MediaCodec encode, VideoToolbox decode, Mac video window, debug overlay; remove WebRTC dependency.
+- **Phase 3:** Mac → Android raw H.264 pipeline: ScreenCaptureKit, VideoToolbox encode, MediaCodec decode, phone video view, permission state.
+- **Phase 4:** reconnect, rotation, adaptive quality, audio end-to-end, HEVC negotiation, polish.
+- **USB module:** separate transport sharing codec and packet format; removable without affecting Wi-Fi.
 
 ## Build and layout
 
-- Root script `build.sh` builds Android APK and macOS app + DMG into `dist/`; it is not modified.
-- Android: `apps/android` with Gradle wrapper; module `app`; package/applicationId `com.mirroring.android`; release signing from `MIRROR_KEYSTORE`, `MIRROR_KS_PASS`, `MIRROR_KEY_ALIAS`. `./gradlew clean testReleaseUnitTest assembleRelease` is run by the script. Test sources arrive in Phase 1, so Phase 0's test task runs with no tests.
-- macOS: `apps/macos/project.yml` generates `Mirroring.xcodeproj`; scheme/product/project `Mirroring`; bundle ID `com.mirroring.macos`; deployment macOS 14.0; arm64; ad-hoc signed by the script. SPM package `stasel/WebRTC` pinned at `150.0.0`.
-- Pinned versions are recorded in `apps/android/gradle/libs.versions.toml`, `apps/macos/project.yml`, and the toolchain table below.
-
-### Toolchain pins (Phase 0)
-
-| Component | Version |
-|---|---|
-| JDK | 17 |
-| Gradle | 8.14.9 |
-| Android Gradle Plugin | 8.13.2 |
-| Kotlin / Compose compiler plugin | 2.2.21 |
-| Compose BOM | 2025.10.01 (material3 1.4.0, ui 1.9.4) |
-| activity-compose | 1.11.0 |
-| navigation-compose | 2.9.5 |
-| lifecycle-runtime-compose | 2.9.4 |
-| core-ktx | 1.17.0 |
-| WebRTC Android | `io.github.webrtc-sdk:android:150.7871.10` |
-| WebRTC macOS (SPM) | `stasel/WebRTC` exact `150.0.0` |
-| XcodeGen | 2.49.1 |
-| Swift language mode | 5.0 |
-| macOS deployment target | 14.0 |
-
-WebRTC versions are pinned to the same Chrome M150 milestone (`150.7871.10` Android, `150.0.0` macOS).
+- Root `build.sh` builds Android APK and macOS app + DMG into `dist/`; do not rewrite without asking.
+- Android: `apps/android` with Gradle wrapper, module `app`, applicationId `com.mirroring.android`; release signing from env vars above.
+- macOS: `apps/macos/project.yml` generates `Mirroring.xcodeproj`; scheme/product/project `Mirroring`; bundle ID `com.mirroring.macos`; deployment macOS 14.0; arm64; ad-hoc signed by the script.
+- Toolchain pins live in `apps/android/gradle/libs.versions.toml` and `apps/macos/project.yml`. WebRTC packages are removed as the media path migrates in Phase 2.
 
 ## Testing strategy
 
-- Protocol parsing and pairing unit tests are required by `AGENTS.md`; they land with the implementation in Phase 1 (Kotlin/JVM unit tests run by `testReleaseUnitTest`; Swift tests through a test target once parsing/pairing exists).
-- Phase 0 verification is buildable artifacts plus manual launch/navigation/appearance checks; see the Phase 0 checklist in the handoff.
-- Integration and latency checks happen on real devices in Phases 2–4. Nothing is marked tested without running it.
+- Required unit tests: protocol parsing, pairing/token lockout, check-code derivation, packetizer/defragmenter (single NAL/STAP-A/FU-A), AES-GCM replay/window, and signaling v2 validation.
+- Integration tests use an in-process fake sender/receiver over loopback UDP with real Mac handlers, plus TLS loopback pairing tests. No fake data is presented as a working device.
+- Real-device checks: Android → Mac and Mac → Android latency, FPS, bitrate, rotation, permission denial, capture stop, packet-loss recovery, reconnect, and audio silence handling.
+- Until measured on device, latency is unverified.
 
-## Untested / known limitations in Phase 0
+## Known limitations in the current tree
 
-- No discovery, pairing, TLS, capture, WebRTC session code exists yet. WebRTC dependencies are declared and linked but unused by UI code.
-- UI Loading/Error/Connected states are exercised only in previews, not in the running app.
-- Manual device/emulator checklist and macOS runtime launch are reported with whatever was actually run; anything not run is listed as untested in the handoff.
+- The existing media code still uses WebRTC/session messages from protocol v1; migration to the raw UDP pipeline and protocol v2 is pending.
+- No latency measurements have been taken on real devices for the new pipeline.
+- USB transport and HEVC negotiation are planned, not implemented.

@@ -107,7 +107,7 @@ Every screen implements Empty, Loading, Error and Connected as stateless views d
 
 ### Pair (shared screen, role-specific content)
 
-Pairing is QR only. The Mac is the host that shows the QR code; the Android phone is the scanner. There is no PIN entry anywhere.
+Pairing has two equivalent paths. The Mac is the host that shows the QR code and the 9-digit check code; the Android phone can either scan the QR or type the check code on an on-screen number pad. Manual check-code entry skips certificate pinning (the matching code verifies the pair).
 
 **macOS host**
 
@@ -115,11 +115,12 @@ Pairing is QR only. The Mac is the host that shows the QR code; the Android phon
 - **Loading** — "Creating a secure pairing code…" Body: "Preparing this Mac's certificate and a one-time token."
 - **Error** — "Couldn't create a pairing code". Body: "Pairing isn't available right now. Try again." Primary: "Try again". A separate lockout state uses title "Too many failed attempts", body "Pairing is paused. Generate a new code to try again.", primary "Generate a new code" (Phase 1).
 - **Connected** — success icon, title "Phone paired", body "You can now mirror with this phone over your local network." Primary: "Done" → Devices.
-- **Phase 1 adds the active-code state** between Empty and Connected: QR code, "Scan with Mirroring on your Android phone", certificate fingerprint in short grouped form, "Expires in 60 s" countdown, and secondary "Cancel". It will render only from real pairing data.
+- **Active** — QR code, "Expires in N s" countdown, and a 9-digit "Check code" grouped 3-3-3 (e.g. 547-816-008) derived from the QR contents, shown under the QR. Caption: "Scan the QR code with Mirroring on your Android phone. Your phone shows the same check code." Primary: "New code"; secondary: "Cancel". The certificate fingerprint is shown only inside a collapsed "Details" disclosure, in short grouped form (hex grouped 4-4-…). The raw pairing token is never displayed or logged. It renders only from real pairing data.
 
 **Android scanner**
 
-- **Empty** — title "Pair your Mac". Body: "On your Mac, open Mirroring › Pair. Then point your camera at the QR code shown there." Viewfinder area: a `surface` card with a `surfaceRaised` scan frame and the caption "The QR code is single-use and expires after 60 seconds." Primary: "Scan QR code" (opens camera in Phase 1). No fake camera feed or fake QR.
+- **Empty** — title "Pair your Mac". Body: "On your Mac, open Mirroring › Pair. Then scan the QR code, or type the check code shown there." Viewfinder area: a `surface` card with a `surfaceRaised` scan frame and the caption "The QR code is single-use and expires after 60 seconds." Primary: "Scan QR code" (opens camera in Phase 1); secondary: "Enter code manually". No fake camera feed or fake QR.
+- **Manual check-code entry** — title "Enter check code". Body: "Type the 9-digit check code shown under the QR code on your Mac." A 9-slot display grouped 3-3-3 shows the digits as they are entered, with the example "(e.g: 189-332-574)" underneath. On-screen number pad (1–9, 0, backspace) fills the slots; the "Pair" button enables only when all 9 digits are present. Secondary: "Scan QR code" returns to the camera. No text field or fake data.
 - **Loading** — "Checking camera access…" Body: "Mirroring needs the camera only to scan the pairing QR code."
 - **Error** — semantic variants:
   - Camera denied: "Camera access is off". Body: "Allow camera access for Mirroring in system settings, then try again." Primary: "Open settings" (Phase 1).
@@ -127,7 +128,7 @@ Pairing is QR only. The Mac is the host that shows the QR code; the Android phon
   - Code not valid: "That code didn't work". Body: "Make sure you are scanning the QR code shown in Mirroring on your Mac, then try again." Primary: "Try again".
   - Too many attempts / locked: "Pairing is locked". Body: "Ask your Mac to show a new QR code, then scan it." Primary: "Scan again".
   - Generic failure: "Couldn't pair with that Mac". Body: "Make sure both devices are on the same Wi‑Fi network and try again." Primary: "Try again".
-- **Connected** — success icon, title "Paired with `<Mac name>`", body "This Mac is now listed on your Home screen." Primary: "Done" → Home.
+- **Connected** — success icon, title "Paired with `<Mac name>`", body "This Mac is now listed on your Home screen.", and the 9-digit "Check code" grouped 3-3-3 so the user can confirm it matches the Mac. Primary: "Done" → Home.
 
 ### Mirroring (direction-specific)
 
@@ -136,7 +137,8 @@ The Mirroring screen means different things per direction, so it is designed sep
 **Android → Mac (Phase 2): phone shows sharing status, Mac shows video**
 
 - **Android Mirroring (sharing mode)**:
-  - Empty — title "Not sharing". Body: "Choose a paired Mac on Home, then start sharing your screen." Primary: "Go to Home".
+  - Empty (no paired Mac selected) — title "Not sharing". Body: "Choose a paired Mac on Home, then start sharing your screen." Primary: "Go to Home".
+  - Ready (a paired Mac is selected, not sharing yet) — status card with neutral badge "Not sharing", title "Share your screen with `<Mac name>`", body "Tap Start sharing, then approve the system screen-capture prompt to show your screen on this Mac." Privacy note: "Only video is shared. Touch, audio, clipboard and files stay on your phone." Primary: "Start sharing". Tapping "Start sharing" on the Home device card opens this screen and immediately requests MediaProjection consent.
   - Loading — "Starting screen sharing…" Body: "Approve the system screen-capture prompt to continue." (MediaProjection consent is requested every session.)
   - Error — "Couldn't share your screen". Body: "Screen sharing didn't start. Check that this Mac is online and try again." Primary: "Try again". A denied-consent variant uses "Screen sharing wasn't allowed" with body "Your screen is still private. Start again if you want to share."
   - Connected — status card with success badge "Sharing", title "Sharing your screen with `<Mac name>`", body "Your screen is visible on this Mac. A notification with Stop stays visible while you share." Privacy note: "Only video is shared. Touch, audio, clipboard and files stay on your phone." Primary: "Stop sharing". No video is shown on the phone in this direction. The persistent notification has a Stop action.

@@ -3,7 +3,7 @@ import XCTest
 
 final class PairingStoreTest: XCTestCase {
     func testGenerateAndConsumeToken() {
-        let store = PairingStore()
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
         let token = store.generateToken()
         XCTAssertFalse(token.isEmpty)
         XCTAssertFalse(store.isLocked())
@@ -16,7 +16,7 @@ final class PairingStoreTest: XCTestCase {
     }
 
     func testTokenSingleUse() {
-        let store = PairingStore()
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
         let token = store.generateToken()
         switch store.consumeToken(token) {
         case .accepted: break
@@ -30,7 +30,7 @@ final class PairingStoreTest: XCTestCase {
     }
 
     func testLockoutAtFiveFailures() {
-        let store = PairingStore()
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
         let goodToken = store.generateToken()
         for i in 0..<4 {
             switch store.consumeToken("bad-token-\(i)") {
@@ -58,7 +58,7 @@ final class PairingStoreTest: XCTestCase {
     }
 
     func testResetFailures() {
-        let store = PairingStore()
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
         for i in 0..<5 {
             _ = store.consumeToken("bad-\(i)")
         }
@@ -69,7 +69,7 @@ final class PairingStoreTest: XCTestCase {
     }
 
     func testPairedDeviceTracking() {
-        let store = PairingStore()
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
         let fp = "ab" + String(repeating: "c", count: 62)
         store.addPairedDevice(deviceId: "dev-1", name: "Phone", platform: "android", fingerprint: fp)
         XCTAssertTrue(store.isPaired(deviceId: "dev-1", fingerprint: fp))
@@ -77,5 +77,80 @@ final class PairingStoreTest: XCTestCase {
         XCTAssertTrue(store.removePairedDevice(deviceId: "dev-1"))
         XCTAssertFalse(store.isPaired(deviceId: "dev-1", fingerprint: fp))
         XCTAssertFalse(store.removePairedDevice(deviceId: "dev-1"))
+    }
+
+    private let fingerprint = "00" + String(repeating: "a", count: 62)
+
+    func testConsumeCheckCodeAcceptsActiveToken() {
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
+        let token = store.generateToken()
+        let code = CheckCode.make(token: token, fingerprint: fingerprint)
+        switch store.consumeCheckCode(code, fingerprint: fingerprint) {
+        case .accepted: break
+        case .rejected(let reason, _):
+            XCTFail("Check code should be accepted, got \(reason)")
+        }
+    }
+
+    func testConsumeCheckCodeAcceptsPlainDigits() {
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
+        let token = store.generateToken()
+        let plain = CheckCode.make(token: token, fingerprint: fingerprint).filter { $0.isNumber }
+        switch store.consumeCheckCode(plain, fingerprint: fingerprint) {
+        case .accepted: break
+        case .rejected(let reason, _):
+            XCTFail("Plain digits should be accepted, got \(reason)")
+        }
+    }
+
+    func testConsumeCheckCodeSingleUse() {
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
+        let token = store.generateToken()
+        let code = CheckCode.make(token: token, fingerprint: fingerprint)
+        _ = store.consumeCheckCode(code, fingerprint: fingerprint)
+        switch store.consumeCheckCode(code, fingerprint: fingerprint) {
+        case .accepted: XCTFail("Reused check code should be rejected")
+        case .rejected(let reason, _):
+            XCTAssertEqual(reason, .reused)
+        }
+    }
+
+    func testConsumeCheckCodeRejectsWrongCode() {
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
+        let token = store.generateToken()
+        let right = CheckCode.make(token: token, fingerprint: fingerprint)
+        let wrong = right == "000-000-000" ? "111-111-111" : "000-000-000"
+        switch store.consumeCheckCode(wrong, fingerprint: fingerprint) {
+        case .accepted: XCTFail("Wrong check code should be rejected")
+        case .rejected(let reason, _):
+            XCTAssertEqual(reason, .unknown)
+        }
+        XCTAssertEqual(store.failureCount, 1)
+    }
+
+    func testConsumeCheckCodeRejectsWrongFingerprint() {
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
+        let token = store.generateToken()
+        let code = CheckCode.make(token: token, fingerprint: fingerprint)
+        let otherFingerprint = "11" + String(repeating: "b", count: 62)
+        switch store.consumeCheckCode(code, fingerprint: otherFingerprint) {
+        case .accepted: XCTFail("Check code for a different fingerprint should be rejected")
+        case .rejected(let reason, _):
+            XCTAssertEqual(reason, .unknown)
+        }
+    }
+
+    func testConsumeCheckCodeLockout() {
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
+        _ = store.generateToken()
+        for _ in 0..<5 {
+            _ = store.consumeCheckCode("000-000-000", fingerprint: fingerprint)
+        }
+        XCTAssertTrue(store.isLocked())
+        switch store.consumeCheckCode("000-000-000", fingerprint: fingerprint) {
+        case .accepted: XCTFail("Should be locked")
+        case .rejected(let reason, _):
+            XCTAssertEqual(reason, .locked)
+        }
     }
 }

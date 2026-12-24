@@ -5,42 +5,54 @@ struct HomeView: View {
     let onPair: () -> Void
     let onOpenMirroringWindow: () -> Void
     let onRetry: () -> Void
+    let usbDevices: [USBDeviceManager.USBDevice]
+    let reverseTunnelActive: Bool
     @Environment(\.palette) private var palette
+
+    init(state: HomeUiState,
+         onPair: @escaping () -> Void,
+         onOpenMirroringWindow: @escaping () -> Void,
+         onRetry: @escaping () -> Void,
+         usbDevices: [USBDeviceManager.USBDevice] = [],
+         reverseTunnelActive: Bool = false) {
+        self.state = state
+        self.onPair = onPair
+        self.onOpenMirroringWindow = onOpenMirroringWindow
+        self.onRetry = onRetry
+        self.usbDevices = usbDevices
+        self.reverseTunnelActive = reverseTunnelActive
+    }
 
     var body: some View {
         PageLayout(
-            subtitle: "Paired phones on this network.",
+            subtitle: "Phones paired over Wi-Fi or connected by USB.",
             centersContent: centersContent
         ) {
             content
         }
     }
 
+    private var pairedDevices: [DeviceSummary] {
+        if case .connected(let devices) = state { return devices }
+        return []
+    }
+
     private var centersContent: Bool {
         switch state {
-        case .connected(let devices):
-            return devices.isEmpty
-        case .empty, .loading, .error:
+        case .loading, .error:
             return true
+        case .empty, .connected:
+            return pairedDevices.isEmpty && usbDevices.isEmpty
         }
     }
 
     @ViewBuilder
     private var content: some View {
         switch state {
-        case .empty:
-            StateMessageView(
-                systemImage: "iphone",
-                title: "No devices yet",
-                message: "Pair your Android phone to start mirroring. Both devices need to be on the same Wi-Fi network.",
-                primaryTitle: "Pair a device",
-                primaryAction: onPair,
-                phase: "Phase 1"
-            )
         case .loading:
             LoadingStateView(
                 title: "Looking for devices…",
-                message: "Checking your local network for paired phones."
+                message: "Checking your local network and USB for paired phones."
             )
         case .error:
             StateMessageView(
@@ -49,39 +61,82 @@ struct HomeView: View {
                 message: "Local network access may be off. Allow Mirroring in System Settings › Privacy & Security › Local Network, then try again.",
                 iconColor: palette.errorText,
                 primaryTitle: "Try again",
-                primaryAction: onRetry,
-                phase: "Phase 1"
+                primaryAction: onRetry
             )
-        case .connected(let devices):
-            connectedContent(devices: devices)
+        case .empty, .connected:
+            if pairedDevices.isEmpty && usbDevices.isEmpty {
+                StateMessageView(
+                    systemImage: "iphone",
+                    title: "No devices yet",
+                    message: "Pair your Android phone to start mirroring. Connect over Wi-Fi or USB.",
+                    primaryTitle: "Pair a device",
+                    primaryAction: onPair
+                )
+            } else {
+                deviceLists
+            }
         }
     }
 
-    @ViewBuilder
-    private func connectedContent(devices: [DeviceSummary]) -> some View {
-        if devices.isEmpty {
-            StateMessageView(
-                systemImage: "iphone",
-                title: "No devices yet",
-                message: "Pair your Android phone to start mirroring. Both devices need to be on the same Wi-Fi network.",
-                primaryTitle: "Pair a device",
-                primaryAction: onPair
-            )
-        } else {
-            LazyVStack(spacing: 12) {
-                ForEach(devices) { device in
-                    DeviceCardView(
-                        name: device.name,
-                        meta: "Android phone",
-                        statusLabel: statusLabel(for: device.status),
-                        statusTone: device.status == .offline || device.status == .paired ? .neutral : .success,
-                        actionTitle: "Open mirroring window",
-                        action: onOpenMirroringWindow,
-                        phase: "Phase 2"
-                    )
+    private var deviceLists: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if !pairedDevices.isEmpty {
+                sectionHeader(title: "Paired devices", systemImage: "iphone")
+                LazyVStack(spacing: 12) {
+                    ForEach(pairedDevices) { device in
+                        DeviceCardView(
+                            name: device.name,
+                            meta: "Android phone • Paired",
+                            statusLabel: statusLabel(for: device.status),
+                            statusTone: device.status == .offline || device.status == .paired ? .neutral : .success,
+                            actionTitle: "Open mirroring window",
+                            action: onOpenMirroringWindow
+                        )
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !usbDevices.isEmpty {
+                sectionHeader(title: "USB devices", systemImage: "cable.connector")
+                LazyVStack(spacing: 12) {
+                    ForEach(usbDevices) { device in
+                        DeviceCardView(
+                            name: "Android phone",
+                            meta: "USB • \(device.serial)",
+                            statusLabel: usbStatusLabel(for: device),
+                            statusTone: (device.state == .device && device.reverseTunnelActive) ? .success : .neutral,
+                            actionTitle: device.state == .device ? "Open mirroring window" : nil,
+                            action: onOpenMirroringWindow
+                        )
+                    }
+                }
+                usbTunnelStatus
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var usbTunnelStatus: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "cable.connector")
+                .foregroundStyle(reverseTunnelActive ? palette.success : palette.textSecondary)
+            Text(reverseTunnelActive
+                 ? "USB tunnel active on 127.0.0.1:\(USBDeviceManager.tunnelPort)"
+                 : "USB tunnel not active yet")
+                .font(.mirroringCaption)
+                .foregroundStyle(palette.textSecondary)
+            Spacer(minLength: 8)
+        }
+    }
+
+    private func sectionHeader(title: String, systemImage: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage)
+                .foregroundStyle(palette.accent)
+            Text(title)
+                .font(.mirroringCaption.weight(.semibold))
+                .foregroundStyle(palette.textSecondary)
+            Spacer(minLength: 8)
         }
     }
 
@@ -95,6 +150,19 @@ struct HomeView: View {
             return "Offline"
         case .paired:
             return "Paired"
+        }
+    }
+
+    private func usbStatusLabel(for device: USBDeviceManager.USBDevice) -> String {
+        switch device.state {
+        case .device:
+            return device.reverseTunnelActive ? "USB ready" : "Setting up USB…"
+        case .unauthorized:
+            return "Allow USB debugging"
+        case .offline:
+            return "Offline"
+        case .unknown:
+            return "Unknown state"
         }
     }
 }

@@ -8,6 +8,7 @@ struct PairView: View {
     let state: MacPairUiState
     let onGenerate: () -> Void
     let onRetry: () -> Void
+    let onCancel: () -> Void
     let onDone: () -> Void
     @Environment(\.palette) private var palette
 
@@ -35,7 +36,7 @@ struct PairView: View {
                 message: "Preparing this Mac's certificate and a one-time token."
             )
         case .active(let code):
-            PairingCodeCard(code: code, onNewCode: onGenerate)
+            PairingCodeCard(code: code, onNewCode: onGenerate, onCancel: onCancel)
         case .error(.creationFailed):
             StateMessageView(
                 systemImage: "exclamationmark.triangle",
@@ -70,22 +71,32 @@ struct PairView: View {
 private struct PairingCodeCard: View {
     let code: PairingCode
     let onNewCode: () -> Void
+    let onCancel: () -> Void
     @Environment(\.palette) private var palette
+    @State private var detailsExpanded = false
 
-    private var pairingToken: String {
+    private var payloadFields: [String: String] {
         guard let data = code.payload.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return ""
+            return [:]
         }
-        return json["token"] as? String ?? ""
+        return json.compactMapValues { "\($0)" }
     }
 
-    private var pairingFingerprint: String {
-        guard let data = code.payload.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return ""
+    private var token: String { payloadFields["token"] ?? "" }
+    private var fingerprint: String { payloadFields["fingerprint_sha256"] ?? "" }
+    private var checkCode: String { CheckCode.make(token: token, fingerprint: fingerprint) }
+
+    private var fingerprintGrouped: String {
+        let hex = fingerprint.uppercased()
+        var chunks: [Substring] = []
+        var i = hex.startIndex
+        while i < hex.endIndex {
+            let j = hex.index(i, offsetBy: 4, limitedBy: hex.endIndex) ?? hex.endIndex
+            chunks.append(hex[i..<j])
+            i = j
         }
-        return json["fingerprint_sha256"] as? String ?? ""
+        return chunks.joined(separator: "-")
     }
 
     var body: some View {
@@ -99,37 +110,44 @@ private struct PairingCodeCard: View {
                         .font(.mirroringCaption.monospacedDigit())
                         .foregroundStyle(remaining > 0 ? palette.textSecondary : palette.errorText)
                 }
-                VStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Pairing token")
-                            .font(.mirroringCaption)
-                            .foregroundStyle(palette.textSecondary)
-                        Text(pairingToken)
-                            .font(.mirroringCaption.monospacedDigit())
-                            .foregroundStyle(palette.text)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(palette.surfaceRaised)
-                            .clipShape(RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous))
-                            .textSelection(.enabled)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .center, spacing: 8) {
+                    Text("Check code")
+                        .font(.mirroringCaption)
+                        .foregroundStyle(palette.textSecondary)
+                    Text(checkCode)
+                        .font(.system(size: 32, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.text)
+                    Text("(e.g: 189-332-574)")
+                        .font(.mirroringCaption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                Text("Scan the QR code with Mirroring on your Android phone. Your phone shows the same check code.")
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Details", isExpanded: $detailsExpanded) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text("Certificate fingerprint")
                             .font(.mirroringCaption)
                             .foregroundStyle(palette.textSecondary)
-                        Text(pairingFingerprint)
-                            .font(.mirroringCaption.monospacedDigit())
+                        Text(fingerprintGrouped)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(palette.surfaceRaised)
                             .clipShape(RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous))
-                            .textSelection(.enabled)
                     }
+                    .padding(.top, 8)
                 }
-                PrimaryButton(title: "New code", action: onNewCode)
+                .font(.mirroringCaption)
+                .foregroundStyle(palette.textSecondary)
+                VStack(spacing: 8) {
+                    PrimaryButton(title: "New code", action: onNewCode)
+                    SecondaryButton(title: "Cancel", action: onCancel)
+                }
             }
             .frame(maxWidth: .infinity)
         }
@@ -179,13 +197,13 @@ private struct QRCodeView: View {
 
 #Preview("Pair · Empty · Dark") {
     PreviewHost {
-        PairView(state: .empty, onGenerate: {}, onRetry: {}, onDone: {})
+        PairView(state: .empty, onGenerate: {}, onRetry: {}, onCancel: {}, onDone: {})
     }
 }
 
 #Preview("Pair · Loading · Dark") {
     PreviewHost {
-        PairView(state: .loading, onGenerate: {}, onRetry: {}, onDone: {})
+        PairView(state: .loading, onGenerate: {}, onRetry: {}, onCancel: {}, onDone: {})
     }
 }
 
@@ -200,6 +218,7 @@ private struct QRCodeView: View {
             ),
             onGenerate: {},
             onRetry: {},
+            onCancel: {},
             onDone: {}
         )
     }
@@ -207,24 +226,24 @@ private struct QRCodeView: View {
 
 #Preview("Pair · Error · Dark") {
     PreviewHost {
-        PairView(state: .error(.creationFailed), onGenerate: {}, onRetry: {}, onDone: {})
+        PairView(state: .error(.creationFailed), onGenerate: {}, onRetry: {}, onCancel: {}, onDone: {})
     }
 }
 
 #Preview("Pair · Locked · Dark") {
     PreviewHost {
-        PairView(state: .error(.locked), onGenerate: {}, onRetry: {}, onDone: {})
+        PairView(state: .error(.locked), onGenerate: {}, onRetry: {}, onCancel: {}, onDone: {})
     }
 }
 
 #Preview("Pair · Connected · Dark") {
     PreviewHost {
-        PairView(state: .connected, onGenerate: {}, onRetry: {}, onDone: {})
+        PairView(state: .connected, onGenerate: {}, onRetry: {}, onCancel: {}, onDone: {})
     }
 }
 
 #Preview("Pair · Empty · Light") {
     PreviewHost(dark: false) {
-        PairView(state: .empty, onGenerate: {}, onRetry: {}, onDone: {})
+        PairView(state: .empty, onGenerate: {}, onRetry: {}, onCancel: {}, onDone: {})
     }
 }

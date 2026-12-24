@@ -9,21 +9,23 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.projection.MediaProjectionManager
 import android.os.IBinder
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.mirroring.android.R
+import com.mirroring.android.domain.CertificateStore
 import com.mirroring.android.screen.session.ShareSession
+import com.mirroring.android.ui.state.DebugStats
 
 class ShareService : Service() {
 
     private lateinit var notificationManager: NotificationManager
-    private lateinit var mediaProjectionManager: MediaProjectionManager
+    private var sessionGeneration = 0L
 
     override fun onCreate() {
         super.onCreate()
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        mediaProjectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         createNotificationChannel()
     }
 
@@ -31,8 +33,16 @@ class ShareService : Service() {
         val action = intent?.action
         when (action) {
             ACTION_START -> {
-                val resultData = intent?.getParcelableExtra<Intent>(EXTRA_RESULT_DATA) ?: return START_NOT_STICKY
-                val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
+                val resultData = intent?.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
+                val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
+
+                // Invalid or missing consent: never start sharing.
+                if (!consentValid(resultCode, resultData != null)) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val data = resultData ?: return START_NOT_STICKY
+
                 val pinnedFingerprintSha256 = intent.getStringExtra(EXTRA_PINNED_FINGERPRINT) ?: return START_NOT_STICKY
                 val host = intent.getStringExtra(EXTRA_HOST) ?: return START_NOT_STICKY
                 val port = intent.getIntExtra(EXTRA_PORT, 0)
@@ -40,28 +50,43 @@ class ShareService : Service() {
                 val myDeviceId = intent.getStringExtra(EXTRA_MY_DEVICE_ID) ?: return START_NOT_STICKY
                 val myDeviceName = intent.getStringExtra(EXTRA_MY_DEVICE_NAME) ?: return START_NOT_STICKY
 
-                // Start foreground FIRST before any blocking work (Android 14+ requirement)
-                startForeground(SHARE_NOTIFICATION_ID, buildSharingNotification())
+                // Start foreground FIRST with the mediaProjection type before any capture work (Android 14+).
+                try {
+                    ServiceCompat.startForeground(
+                        this,
+                        SHARE_NOTIFICATION_ID,
+                        buildSharingNotification(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                    )
+                } catch (e: SecurityException) {
+                    Toast.makeText(this, R.string.mirroring_sharing_error_title, Toast.LENGTH_LONG).show()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
 
+                val generation = ++sessionGeneration
                 ShareSession.start(
                     context = this,
-                    mediaProjectionManager = mediaProjectionManager,
                     resultCode = resultCode,
-                    resultData = resultData,
+                    resultData = data,
                     pinnedFingerprintSha256 = pinnedFingerprintSha256,
-                    keyManagers = emptyArray(),
+                    keyManagers = CertificateStore.keyManagers(),
                     host = host,
                     port = port,
                     macDeviceId = macDeviceId,
                     myDeviceId = myDeviceId,
                     myDeviceName = myDeviceName,
                     onStopped = {
-                        stopForeground(true)
-                        stopSelf()
-                    }
+                        if (generation == sessionGeneration) {
+                            stopForeground(true)
+                            stopSelf()
+                        }
+                    },
+                    onStats = onStats,
                 )
             }
             ACTION_STOP -> {
+                sessionGeneration++
                 ShareSession.stop()
                 stopForeground(true)
                 stopSelf()
@@ -73,6 +98,7 @@ class ShareService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        sessionGeneration++
         ShareSession.stop()
         super.onDestroy()
     }
@@ -102,6 +128,7 @@ class ShareService : Service() {
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(getString(R.string.notification_sharing_title))
             .setContentText(getString(R.string.notification_sharing_text))
+            .setContentIntent(stopPending)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -116,6 +143,13 @@ class ShareService : Service() {
     companion object {
         private const val CHANNEL_ID = "mirroring_sharing"
         private const val SHARE_NOTIFICATION_ID = 1001
+
+        /** Callback for raw media stats updates (FPS, bitrate, RTT) from ShareSession. */
+        var onStats: ((DebugStats) -> Unit)? = null
+
+        /** True only when the user approved screen capture (RESULT_OK) and result data is present. */
+        internal fun consentValid(resultCode: Int, hasResultData: Boolean): Boolean =
+            resultCode == Activity.RESULT_OK && hasResultData
 
         const val ACTION_START = "com.mirroring.android.action.START_SHARE"
         const val ACTION_STOP = "com.mirroring.android.action.STOP_SHARE"

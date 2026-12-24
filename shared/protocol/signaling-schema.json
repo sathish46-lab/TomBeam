@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mirroring.local/schema/signaling-v1.json",
-  "title": "Mirroring signaling message (version 1)",
-  "description": "JSON over WebSocket (wss) signaling between the Android client and the macOS server. Pairing is QR only: the QR carries the Mac certificate fingerprint and a one-time token. Every message has type, version and device_id; session messages add session_id.",
+  "$id": "https://mirroring.local/schema/signaling-v2.json",
+  "title": "Mirroring signaling message (version 2)",
+  "description": "JSON over pinned-TLS WebSocket (wss) signaling between the Android client and the macOS server. Pairing is QR based (certificate fingerprint + one-time token). Session messages negotiate raw encrypted UDP media (H.264/HEVC) without SDP or ICE. Every message has type, version and device_id; session messages add session_id. Key material is sent only over TLS and must never be logged.",
   "$ref": "#/$defs/message",
   "$defs": {
     "device_id": {
@@ -10,7 +10,7 @@
       "minLength": 8,
       "maxLength": 64,
       "pattern": "^[A-Za-z0-9_-]+$",
-      "description": "Stable per-install device identifier (for example a UUID)."
+      "description": "Stable per-install device identifier."
     },
     "session_id": {
       "type": "string",
@@ -36,14 +36,120 @@
       "minLength": 1,
       "maxLength": 64
     },
-    "sdp": {
+    "transport": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 131072,
-      "description": "Session Description Protocol text."
+      "enum": ["wifi", "usb"],
+      "description": "wifi uses encrypted UDP on the LAN; usb uses the adb tunnel."
+    },
+    "media_port": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535,
+      "description": "Local UDP port the peer binds for media and media control packets."
+    },
+    "key_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Per-session AES-256-GCM key as 64 lowercase hex characters. Never log."
+    },
+    "salt_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$",
+      "description": "Per-session 32-bit nonce salt as 8 lowercase hex characters."
+    },
+    "ssrc": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "description": "Media synchronization source identifier for this direction."
+    },
+    "video": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["codec", "profile", "level", "width", "height", "fps", "bitrate_bps", "keyframe_interval_ms"],
+      "properties": {
+        "codec": {
+          "type": "string",
+          "enum": ["h264", "hevc"],
+          "description": "h264 is required; hevc is only used when both peers accept it."
+        },
+        "profile": {
+          "type": "string",
+          "enum": ["constrained_baseline", "baseline", "main"]
+        },
+        "level": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 62,
+          "description": "H.264/HEVC level times 10 (for example 40 for Level 4.0)."
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 1920
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 1920
+        },
+        "fps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "bitrate_bps": {
+          "type": "integer",
+          "minimum": 100000,
+          "maximum": 50000000,
+          "description": "Constant bitrate target in bits per second."
+        },
+        "keyframe_interval_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 5000,
+          "description": "Maximum IDR interval; the sender also emits an IDR on keyframe_request."
+        }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["codec", "sample_rate", "channels", "bitrate_bps"],
+      "properties": {
+        "codec": {
+          "type": "string",
+          "enum": ["aac_lc"]
+        },
+        "sample_rate": {
+          "type": "integer",
+          "enum": [44100, 48000]
+        },
+        "channels": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "bitrate_bps": {
+          "type": "integer",
+          "minimum": 16000,
+          "maximum": 512000
+        }
+      }
+    },
+    "security": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key_hex", "salt_hex", "ssrc"],
+      "description": "Per-session media encryption material sent only in session_offer over TLS.",
+      "properties": {
+        "key_hex": { "$ref": "#/$defs/key_hex" },
+        "salt_hex": { "$ref": "#/$defs/salt_hex" },
+        "ssrc": { "$ref": "#/$defs/ssrc" }
+      }
     },
     "version": {
-      "const": 1
+      "const": 2
     },
     "message": {
       "oneOf": [
@@ -52,7 +158,7 @@
         { "$ref": "#/$defs/pair_result" },
         { "$ref": "#/$defs/session_offer" },
         { "$ref": "#/$defs/session_answer" },
-        { "$ref": "#/$defs/ice_candidate" },
+        { "$ref": "#/$defs/keyframe_request" },
         { "$ref": "#/$defs/session_started" },
         { "$ref": "#/$defs/session_stopped" },
         { "$ref": "#/$defs/connection_failed" }
@@ -60,7 +166,7 @@
     },
     "qr_pairing_payload": {
       "title": "QR pairing payload",
-      "description": "Out-of-band payload encoded in the QR code shown by the Mac. This is not a WebSocket message. The Android client verifies the TLS certificate against fingerprint_sha256 before sending pair_request with token.",
+      "description": "Out-of-band payload encoded in the QR code shown by the Mac. This is not a WebSocket message. The Android client pins the TLS certificate against fingerprint_sha256 before sending pair_request with token.",
       "type": "object",
       "additionalProperties": false,
       "required": ["v", "mac_device_id", "fingerprint_sha256", "token", "expires_at"],
@@ -98,7 +204,7 @@
     },
     "pair_request": {
       "title": "pair_request",
-      "description": "Sent by the Android client after scanning the Mac's QR code and verifying the TLS certificate fingerprint.",
+      "description": "Sent by the Android client after scanning the Mac's QR code and verifying the TLS certificate fingerprint. The check code shown under the QR is for visual confirmation only and is not a pairing path.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "version", "device_id", "device_name", "platform", "token", "device_cert_fingerprint"],
@@ -110,14 +216,12 @@
         "platform": { "$ref": "#/$defs/platform" },
         "token": {
           "type": "string",
-          "minLength": 32,
-          "maxLength": 256,
-          "pattern": "^[A-Za-z0-9_-]+$",
-          "description": "One-time token scanned from the Mac QR code."
+          "pattern": "^([A-Za-z0-9_-]{32,256}|[0-9]{9})$",
+          "description": "One-time token scanned from the Mac QR code. Manual check-code pairing is disabled by default."
         },
         "device_cert_fingerprint": {
           "$ref": "#/$defs/fingerprint_sha256",
-          "description": "SHA-256 fingerprint of the Android device's certificate, registered as the paired device identity."
+          "description": "SHA-256 fingerprint of the device's certificate, registered as the paired device identity."
         }
       }
     },
@@ -163,45 +267,55 @@
     },
     "session_offer": {
       "title": "session_offer",
+      "description": "Sender proposes a raw media session. transport/media_port/security are for the sender's UDP socket; the receiver answers with its own media_port.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "version", "device_id", "session_id", "direction", "sdp"],
+      "required": ["type", "version", "device_id", "session_id", "direction", "transport", "media_port", "video", "audio", "security"],
       "properties": {
         "type": { "const": "session_offer" },
         "version": { "$ref": "#/$defs/version" },
         "device_id": { "$ref": "#/$defs/device_id" },
         "session_id": { "$ref": "#/$defs/session_id" },
         "direction": { "$ref": "#/$defs/direction" },
-        "sdp": { "$ref": "#/$defs/sdp" }
+        "transport": { "$ref": "#/$defs/transport" },
+        "media_port": { "$ref": "#/$defs/media_port" },
+        "video": { "$ref": "#/$defs/video" },
+        "audio": { "$ref": "#/$defs/audio" },
+        "security": { "$ref": "#/$defs/security" }
       }
     },
     "session_answer": {
       "title": "session_answer",
+      "description": "Receiver accepts or narrows the offered media parameters and reports its own media UDP port.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "version", "device_id", "session_id", "sdp"],
+      "required": ["type", "version", "device_id", "session_id", "transport", "media_port", "video", "audio"],
       "properties": {
         "type": { "const": "session_answer" },
         "version": { "$ref": "#/$defs/version" },
         "device_id": { "$ref": "#/$defs/device_id" },
         "session_id": { "$ref": "#/$defs/session_id" },
-        "sdp": { "$ref": "#/$defs/sdp" }
+        "transport": { "$ref": "#/$defs/transport" },
+        "media_port": { "$ref": "#/$defs/media_port" },
+        "video": { "$ref": "#/$defs/video" },
+        "audio": { "$ref": "#/$defs/audio" }
       }
     },
-    "ice_candidate": {
-      "title": "ice_candidate",
+    "keyframe_request": {
+      "title": "keyframe_request",
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "version", "device_id", "session_id", "candidate", "sdp_mid", "sdp_mline_index"],
+      "required": ["type", "version", "device_id", "session_id", "ssrc", "reason"],
       "properties": {
-        "type": { "const": "ice_candidate" },
+        "type": { "const": "keyframe_request" },
         "version": { "$ref": "#/$defs/version" },
         "device_id": { "$ref": "#/$defs/device_id" },
         "session_id": { "$ref": "#/$defs/session_id" },
-        "candidate": { "type": "string", "minLength": 1, "maxLength": 4096 },
-        "sdp_mid": { "type": ["string", "null"] },
-        "sdp_mline_index": { "type": "integer", "minimum": 0 },
-        "username_fragment": { "type": ["string", "null"] }
+        "ssrc": { "$ref": "#/$defs/ssrc" },
+        "reason": {
+          "type": "string",
+          "enum": ["packet_loss", "decode_error", "quality_change", "startup"]
+        }
       }
     },
     "session_started": {
@@ -254,7 +368,7 @@
           "type": "string",
           "enum": [
             "peer_unreachable",
-            "ice_failed",
+            "media_failed",
             "negotiation_failed",
             "timeout",
             "capture_unavailable",

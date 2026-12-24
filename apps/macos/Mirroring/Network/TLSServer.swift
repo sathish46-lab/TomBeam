@@ -13,7 +13,8 @@ final class TLSServer {
                     complete: @escaping (Bool, String?) -> Void)
         func server(_ server: TLSServer,
                     didReceiveSessionMessage text: String,
-                    from deviceId: String)
+                    from deviceId: String,
+                    remoteHost: String?)
     }
 
     struct PairRequestPayload {
@@ -32,14 +33,36 @@ final class TLSServer {
 
     weak var delegate: Delegate?
 
+    /// Fixed port the signaling server listens on. A fixed port is required so
+    /// `adb reverse tcp:<port> tcp:<port>` can tunnel an Android device over USB
+    /// to `127.0.0.1:<port>` on this Mac without needing Wi-Fi discovery first.
+    static let defaultPort: Int = 18080
+
     private let queue = DispatchQueue(label: "mirroring.tls-server")
+    private let pairingLock = NSLock()
+    private var _pairingActive = false
     private var listener: NWListener?
     private var macDeviceId = ""
-    private var pairingActive = false
     private var paired = Set<String>()
     private var connections: [ObjectIdentifier: (NWConnection, String)] = [:]
 
+    /// Called on the main queue when the listener becomes ready or fails.
+    var onListenerStateChange: ((Bool, String?) -> Void)?
+
     var port: UInt16 { listener?.port?.rawValue ?? 0 }
+
+    /// Whether a pairing code is currently active (allows unknown client certs).
+    var isPairingActive: Bool {
+        pairingLock.lock()
+        defer { pairingLock.unlock() }
+        return _pairingActive
+    }
+
+    private func setPairingActive(_ active: Bool) {
+        pairingLock.lock()
+        _pairingActive = active
+        pairingLock.unlock()
+    }
 
     func start(on port: Int, identity: SecIdentity, macDeviceId: String) throws {
         os_log("TLSServer: start called on port %{public}d", log: Self.log, type: .info, port)
@@ -60,7 +83,7 @@ final class TLSServer {
                   let chain = SecTrustCopyCertificateChain(ref) as? [SecCertificate],
                   let leaf = chain.first else { return complete(false) }
             // Unknown certificates only get in while a pairing code is active.
-            complete(self.pairingActive || self.paired.contains(Self.fingerprint(leaf)))
+            complete(self.isPairingActive || self.paired.contains(Self.fingerprint(leaf)))
         }, queue)
 
         let webSocket = NWProtocolWebSocket.Options()
@@ -81,15 +104,32 @@ final class TLSServer {
             listener = try NWListener(using: parameters, on: fixed)
         }
 
+        // Both the documented key and a short alias (DNS-SD discourages TXT keys
+        // longer than 9 characters) carry the same value.
         listener.service = NWListener.Service(
             type: "_mirroring._tcp",
-            txtRecord: NWTXTRecord(["mac_device_id": macDeviceId]))
+            txtRecord: NWTXTRecord([
+                "mac_device_id": macDeviceId,
+                "mac_id": macDeviceId,
+            ]))
         listener.newConnectionHandler = { [weak self] in self?.accept($0) }
-        listener.stateUpdateHandler = { state in
-            if case .failed(let error) = state {
-                os_log("TLSServer: listener failed: %{public}@", log: Self.log, type: .error, String(describing: error))
-            } else if case .ready = state {
+        listener.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed(let error):
+                os_log("TLSServer: listener failed: %{public}@",
+                       log: Self.log, type: .error, String(describing: error))
+                DispatchQueue.main.async {
+                    self?.onListenerStateChange?(false, String(describing: error))
+                }
+            case .ready:
                 os_log("TLSServer: listener ready", log: Self.log, type: .info)
+                let boundPort = self?.port ?? 0
+                DispatchQueue.main.async {
+                    self?.onListenerStateChange?(true, nil)
+                    os_log("TLSServer: listening on port %{public}d", log: Self.log, type: .info, boundPort)
+                }
+            default:
+                break
             }
         }
         self.listener = listener
@@ -106,8 +146,8 @@ final class TLSServer {
         }
     }
 
-    func pairingCodeBecameActive() { queue.async { self.pairingActive = true } }
-    func pairingCodeInactive() { queue.async { self.pairingActive = false } }
+    func pairingCodeBecameActive() { setPairingActive(true) }
+    func pairingCodeInactive() { setPairingActive(false) }
 
     func addPairedDeviceFingerprint(_ fingerprint: String) {
         queue.async { self.paired.insert(fingerprint.lowercased()) }
@@ -172,26 +212,42 @@ final class TLSServer {
             switch message {
             case .pairRequest(let request):
                 // Pairing only allowed while a pairing code is active.
-                guard self.pairingActive else {
+                guard self.isPairingActive else {
+                    os_log("MirroringPair: pairRequest rejected - no active pairing code",
+                           log: Self.log, type: .info)
                     return connection.cancel()
                 }
+                guard PairingViewModel.isValidDeviceIdentity(deviceId: request.deviceId,
+                                                             fingerprint: fingerprint),
+                      request.deviceCertFingerprint.caseInsensitiveCompare(fingerprint) == .orderedSame else {
+                    os_log("MirroringPair: pairRequest rejected - identity does not match TLS certificate",
+                           log: Self.log, type: .error)
+                    return connection.cancel()
+                }
+                os_log("MirroringPair: pairRequest received", log: Self.log, type: .info)
                 self.handle(PairRequestPayload(deviceId: request.deviceId,
                                                deviceName: request.deviceName,
                                                platform: request.platform,
                                                token: request.token,
                                                deviceCertFingerprint: fingerprint),
                             on: connection)
-            case .sessionOffer, .sessionAnswer, .iceCandidate, .sessionStarted, .sessionStopped, .connectionFailed:
+            case .sessionOffer, .sessionAnswer, .keyframeRequest, .sessionStarted, .sessionStopped, .connectionFailed:
                 // Session messages only from paired clients.
                 guard self.paired.contains(fingerprint) else {
                     return connection.cancel()
                 }
-                self.delegate?.server(self, didReceiveSessionMessage: text, from: fingerprint)
+                self.delegate?.server(self, didReceiveSessionMessage: text,
+                                      from: fingerprint, remoteHost: self.remoteHost(of: connection))
             default:
                 return connection.cancel()
             }
             self.receive(on: connection, fingerprint: fingerprint)
         }
+    }
+
+    private func remoteHost(of connection: NWConnection) -> String? {
+        guard case .hostPort(let host, _) = connection.endpoint else { return nil }
+        return "\(host)"
     }
 
     private func handle(_ payload: PairRequestPayload, on connection: NWConnection) {
@@ -200,8 +256,8 @@ final class TLSServer {
             delegate.server(self, didReceivePairRequest: payload) { success, reason in
                 self.queue.async {
                     if success {
-                        self.paired.insert(payload.deviceCertFingerprint)
-                        self.pairingActive = false
+                        self.paired.insert(payload.deviceCertFingerprint.lowercased())
+                        self.setPairingActive(false)
                     }
                     self.reply(to: connection, success: success, reason: reason)
                 }

@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.mirroring.android.R
 import com.mirroring.android.domain.PairingViewModel
@@ -64,6 +64,7 @@ import com.mirroring.android.ui.state.PairedShareInfo
 import com.mirroring.android.ui.theme.LocalPalette
 import com.mirroring.android.ui.theme.MirroringTheme
 import com.mirroring.android.ui.theme.Tokens
+import kotlinx.coroutines.delay
 
 @Composable
 fun MirroringScreen(
@@ -75,16 +76,34 @@ fun MirroringScreen(
     modifier: Modifier = Modifier,
     sharingDevice: PairedShareInfo? = null,
     pairViewModel: PairingViewModel? = null,
+    autoStart: Boolean = false,
+    onAutoStartConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val palette = LocalPalette.current
 
     var isSharing by remember { mutableStateOf(false) }
+    var debugStats by remember { mutableStateOf(DebugStats()) }
+    var lastStatsTime by remember { mutableStateOf(0L) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(isSharing) {
+        while (isSharing) {
+            nowMs = System.currentTimeMillis()
+            delay(500)
+        }
+    }
+
+    // Register stats callback before starting the service
+    ShareService.onStats = { stats ->
+        debugStats = stats
+        lastStatsTime = System.currentTimeMillis()
+    }
 
     val captureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
+        val consented = result.resultCode == Activity.RESULT_OK && result.data != null
+        if (consented) {
             result.data?.let { data ->
                 val serviceIntent = Intent(context, ShareService::class.java).apply {
                     action = ShareService.ACTION_START
@@ -98,16 +117,54 @@ fun MirroringScreen(
                     putExtra(ShareService.EXTRA_MY_DEVICE_NAME, pairViewModel?.getMyDeviceName() ?: "")
                 }
                 context.startForegroundService(serviceIntent)
+                val now = System.currentTimeMillis()
                 isSharing = true
+                lastStatsTime = now
+                nowMs = now
             }
+        } else {
+            Toast.makeText(
+                context,
+                R.string.mirroring_sharing_denied_title,
+                Toast.LENGTH_LONG,
+            ).show()
         }
     }
 
-    fun startSharing() {
-        val device = sharingDevice ?: return
+    fun launchCapture() {
+        sharingDevice ?: return
         val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-        val intent = mgr.createScreenCaptureIntent()
+        val intent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            mgr.createScreenCaptureIntent(
+                android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()
+            )
+        } else {
+            mgr.createScreenCaptureIntent()
+        }
         captureLauncher.launch(intent)
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(
+                context,
+                R.string.notification_permission_denied,
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        launchCapture()
+    }
+
+    fun startSharing() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            launchCapture()
+        }
     }
 
     fun stopSharing() {
@@ -116,6 +173,16 @@ fun MirroringScreen(
         }
         context.stopService(serviceIntent)
         isSharing = false
+        debugStats = DebugStats()
+        lastStatsTime = 0
+        nowMs = System.currentTimeMillis()
+    }
+
+    LaunchedEffect(autoStart, sharingDevice) {
+        if (autoStart && sharingDevice != null) {
+            startSharing()
+            onAutoStartConsumed()
+        }
     }
 
     ScreenScaffold(
@@ -127,69 +194,43 @@ fun MirroringScreen(
             .padding(padding)
             .padding(horizontal = Tokens.ScreenPadding)
         when (state) {
-            is MirroringUiState.Empty -> Box(
-                modifier = contentModifier,
-                contentAlignment = Alignment.Center,
-            ) {
-                when (state.mode) {
-                    MirroringMode.Sharing -> {
-                        if (sharingDevice != null) {
-                            Column(
-                                modifier = Modifier.widthIn(max = 360.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Lock,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(48.dp),
-                                )
-                                Spacer(Modifier.height(16.dp))
-                                Text(
-                                    text = stringResource(R.string.mirroring_sharing_empty_title),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = palette.text,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = stringResource(R.string.mirroring_sharing_empty_body),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = palette.textSecondary,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                )
-                                Spacer(Modifier.height(24.dp))
-                                PrimaryButton(
-                                    text = stringResource(R.string.pair_scan_action),
-                                    onClick = { startSharing() },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                OutlinedButton(
-                                    onClick = {
-                                        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-                                        val intent = mgr.createScreenCaptureIntent()
-                                        captureLauncher.launch(intent)
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(text = stringResource(R.string.pair_enter_code_action))
-                                }
-                            }
-                        } else {
-                            StateMessage(
-                                icon = Icons.Filled.Lock,
-                                title = stringResource(R.string.mirroring_sharing_empty_title),
-                                body = stringResource(R.string.mirroring_sharing_empty_body),
-                                primaryLabel = stringResource(R.string.mirroring_sharing_empty_action),
-                                onPrimary = onGoHome,
-                                modifier = Modifier.widthIn(max = 360.dp),
-                            )
-                        }
+            is MirroringUiState.Empty -> when (state.mode) {
+                MirroringMode.Sharing -> if (sharingDevice != null) {
+                    SharingContent(
+                        peerName = sharingDevice.deviceName,
+                        isSharing = isSharing,
+                        connectionLost = isSharing && nowMs - lastStatsTime > 3000,
+                        onRetry = {
+                            // Reconnect: restart sharing
+                            stopSharing()
+                            startSharing()
+                        },
+                        onStartSharing = ::startSharing,
+                        onStopSharing = ::stopSharing,
+                        modifier = contentModifier,
+                        stats = debugStats,
+                    )
+                } else {
+                    Box(
+                        modifier = contentModifier,
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        StateMessage(
+                            icon = Icons.Filled.Lock,
+                            title = stringResource(R.string.mirroring_sharing_empty_title),
+                            body = stringResource(R.string.mirroring_sharing_empty_body),
+                            primaryLabel = stringResource(R.string.mirroring_sharing_empty_action),
+                            onPrimary = onGoHome,
+                            modifier = Modifier.widthIn(max = 360.dp),
+                        )
                     }
+                }
 
-                    MirroringMode.Viewing -> StateMessage(
+                MirroringMode.Viewing -> Box(
+                    modifier = contentModifier,
+                    contentAlignment = Alignment.Center,
+                ) {
+                    StateMessage(
                         icon = Icons.Filled.Lock,
                         title = stringResource(R.string.mirroring_viewing_empty_title),
                         body = stringResource(R.string.mirroring_viewing_empty_body),
@@ -258,16 +299,18 @@ fun MirroringScreen(
             }
 
             is MirroringUiState.Connected -> when (state.mode) {
-                MirroringMode.Sharing -> SharingConnectedContent(
+                MirroringMode.Sharing -> SharingContent(
                     peerName = state.peerName,
                     isSharing = isSharing,
-                    onStartSharing = {
-                        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-                        val intent = mgr.createScreenCaptureIntent()
-                        captureLauncher.launch(intent)
+                    connectionLost = isSharing && nowMs - lastStatsTime > 3000,
+                    onRetry = {
+                        stopSharing()
+                        startSharing()
                     },
+                    onStartSharing = ::startSharing,
                     onStopSharing = ::stopSharing,
                     modifier = contentModifier,
+                    stats = debugStats,
                 )
 
                 MirroringMode.Viewing -> ViewingConnectedContent(
@@ -281,12 +324,15 @@ fun MirroringScreen(
 }
 
 @Composable
-private fun SharingConnectedContent(
+private fun SharingContent(
     peerName: String,
     isSharing: Boolean,
+    connectionLost: Boolean,
+    onRetry: () -> Unit,
     onStartSharing: () -> Unit,
     onStopSharing: () -> Unit,
     modifier: Modifier,
+    stats: DebugStats = DebugStats(),
 ) {
     val palette = LocalPalette.current
     Column(modifier = modifier) {
@@ -299,21 +345,43 @@ private fun SharingConnectedContent(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 StatusBadge(
-                    label = if (isSharing) stringResource(R.string.mirroring_sharing_badge) else stringResource(R.string.mirroring_sharing_badge),
-                    tone = StatusTone.Success,
+                    label = stringResource(
+                        if (connectionLost) R.string.mirroring_sharing_lost_title
+                        else if (isSharing) R.string.mirroring_sharing_badge
+                        else R.string.mirroring_sharing_empty_title,
+                    ),
+                    tone = if (connectionLost) StatusTone.Error else if (isSharing) StatusTone.Success else StatusTone.Neutral,
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = stringResource(R.string.mirroring_sharing_title, peerName),
+                    text = stringResource(
+                        if (connectionLost) R.string.mirroring_sharing_lost_body
+                        else if (isSharing) R.string.mirroring_sharing_title
+                        else R.string.mirroring_sharing_ready_title,
+                        peerName,
+                    ),
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.text,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = stringResource(R.string.mirroring_sharing_body),
+                    text = stringResource(
+                        if (connectionLost) R.string.mirroring_sharing_lost_reconnect_body
+                        else if (isSharing) R.string.mirroring_sharing_body
+                        else R.string.mirroring_sharing_ready_body,
+                    ),
                     style = MaterialTheme.typography.bodyLarge,
                     color = palette.textSecondary,
                 )
+                // Debug overlay
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "FPS: ${stats.fps}  Bitrate: ${"%.1f".format(stats.bitrateMbps)} Mbps  RTT: ${stats.rttMs}ms",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -339,15 +407,21 @@ private fun SharingConnectedContent(
             )
         }
         Spacer(Modifier.weight(1f))
-        if (isSharing) {
+        if (isSharing && !connectionLost) {
             PrimaryButton(
                 text = stringResource(R.string.mirroring_stop_sharing),
                 onClick = onStopSharing,
                 modifier = Modifier.fillMaxWidth(),
             )
+        } else if (connectionLost) {
+            PrimaryButton(
+                text = stringResource(R.string.mirroring_reconnect),
+                onClick = onRetry,
+                modifier = Modifier.fillMaxWidth(),
+            )
         } else {
             PrimaryButton(
-                text = stringResource(R.string.pair_scan_action),
+                text = stringResource(R.string.mirroring_start_sharing),
                 onClick = onStartSharing,
                 modifier = Modifier.fillMaxWidth(),
             )

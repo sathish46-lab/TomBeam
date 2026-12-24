@@ -22,6 +22,9 @@ sealed interface PairUiState {
     data object Loading : PairUiState
     data class Error(val kind: PairErrorKind) : PairUiState
     data class Connected(val macName: String, val checkCode: String) : PairUiState
+    /// Waiting for the user to confirm the Mac's certificate fingerprint
+    /// observed during the TLS handshake (manual check-code entry only).
+    data class VerifyingFingerprint(val observedFingerprint: String) : PairUiState
 }
 
 enum class MirroringMode { Sharing, Viewing }

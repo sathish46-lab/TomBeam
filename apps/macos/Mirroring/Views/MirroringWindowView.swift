@@ -1,5 +1,4 @@
 import SwiftUI
-import WebRTC
 import os
 
 struct MirroringWindowView: View {
@@ -180,23 +179,21 @@ struct MirroringWindowView: View {
     }
 }
 
-/// Renders an RTCVideoTrack using RTCMTLNSVideoView.
+/// Renders decoded H.264 frames using AVSampleBufferDisplayLayer.
 struct VideoRendererView: NSViewRepresentable {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringSession")
 
     @EnvironmentObject private var sessionHandler: MirroringSessionHandler
 
-    func makeNSView(context: Context) -> RTCMTLNSVideoView {
+    func makeNSView(context: Context) -> VideoDisplayView {
         os_log("MirroringWindowView: VideoRendererView.makeNSView called", log: Self.log, type: .info)
-        let view = RTCMTLNSVideoView()
-        // Bind this renderer to the new track immediately; do not use a stored
-        // property that may reference a view from a previous session.
+        let view = VideoDisplayView()
         sessionHandler.setVideoRenderer(view)
         return view
     }
 
-    func updateNSView(_ nsView: RTCMTLNSVideoView, context: Context) {
-        // Video track is set via sessionHandler.setVideoRenderer()
+    func updateNSView(_ nsView: VideoDisplayView, context: Context) {
+        // Frames are enqueued via sessionHandler.setVideoRenderer()
     }
 }
 

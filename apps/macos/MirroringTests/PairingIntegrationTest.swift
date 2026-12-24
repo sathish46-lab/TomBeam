@@ -40,7 +40,7 @@ final class PairingIntegrationTest: XCTestCase {
 
         try client.sendJSON([
             "type": "pair_request",
-            "version": 1,
+            "version": 2,
             "device_id": CertificateStore.deviceId,
             "device_name": "Test Phone",
             "platform": "android",
@@ -91,7 +91,7 @@ final class PairingIntegrationTest: XCTestCase {
 
         try client.sendJSON([
             "type": "pair_request",
-            "version": 1,
+            "version": 2,
             "device_id": CertificateStore.deviceId,
             "device_name": "Test Phone",
             "platform": "android",

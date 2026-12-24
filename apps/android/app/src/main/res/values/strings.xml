@@ -8,6 +8,8 @@
     <string name="top_bar_mirroring_status">Mirroring status</string>
     <string name="common_try_again">Try again</string>
     <string name="common_done">Done</string>
+    <string name="common_confirm">Confirm</string>
+    <string name="common_cancel">Cancel</string>
     <string name="common_open_settings">Open settings</string>
 
     <!-- Home -->
@@ -34,6 +36,8 @@
     <string name="pair_scan_caption">The QR code is single-use and expires after 60 seconds.</string>
     <string name="pair_scan_action">Scan QR code</string>
     <string name="pair_enter_code_action">Enter code manually</string>
+    <string name="pair_manual_title">Enter check code</string>
+    <string name="pair_manual_body">Type the 9-digit check code shown under the QR code on your Mac.</string>
 
     <!-- Pair: manual code entry -->
     <string name="pair_manual_code_title">Enter pairing code</string>
@@ -58,8 +62,15 @@
     <string name="pair_error_failed_title">Couldn\'t pair with that Mac</string>
     <string name="pair_error_failed_body">Make sure both devices are on the same Wi-Fi network and try again.</string>
     <string name="pair_error_failed_action">Try again</string>
+    <string name="pair_verify_fingerprint_title">Verify Mac certificate</string>
+    <string name="pair_verify_fingerprint_body">Confirm the fingerprint below matches the one shown on your Mac\'s screen, next to the check code.</string>
+    <string name="pair_fingerprint_label">Mac certificate fingerprint</string>
+    <string name="pair_fingerprint_example">(shown under the QR code on your Mac)</string>
     <string name="pair_connected_title">Paired with %1$s</string>
     <string name="pair_connected_body">This Mac is now listed on your Home screen.</string>
+    <string name="notification_permission_denied">Allow notifications so the Stop control stays visible while sharing.</string>
+    <string name="check_code_label">Check code</string>
+    <string name="check_code_example">(e.g: 189-332-574)</string>
 
     <!-- Mirroring: Android to Mac (phone shows sharing status) -->
     <string name="mirroring_title">Mirroring</string>
@@ -75,9 +86,15 @@
     <string name="mirroring_sharing_badge">Sharing</string>
     <string name="mirroring_sharing_title">Sharing your screen with %1$s</string>
     <string name="mirroring_sharing_body">Your screen is visible on this Mac. A notification with Stop stays visible while you share.</string>
+    <string name="mirroring_sharing_ready_title">Share your screen with %1$s</string>
+    <string name="mirroring_sharing_ready_body">Tap Start sharing, then approve the system screen-capture prompt to show your screen on this Mac.</string>
     <string name="mirroring_privacy_note">Only video is shared. Touch, audio, clipboard and files stay on your phone.</string>
     <string name="mirroring_stop_sharing">Stop sharing</string>
     <string name="mirroring_start_sharing">Start sharing</string>
+    <string name="mirroring_reconnect">Reconnect</string>
+    <string name="mirroring_sharing_lost_title">Connection lost</string>
+    <string name="mirroring_sharing_lost_body">The connection to your Mac was lost.</string>
+    <string name="mirroring_sharing_lost_reconnect_body">Tap Reconnect to start sharing again.</string>
 
     <!-- Mirroring: Mac to Android (phone shows video) -->
     <string name="mirroring_viewing_empty_title">Not mirroring</string>

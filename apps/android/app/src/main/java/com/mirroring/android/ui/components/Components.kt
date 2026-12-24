@@ -234,7 +234,7 @@ fun LoadingMessage(
     }
 }
 
-enum class StatusTone { Success, Neutral }
+enum class StatusTone { Success, Neutral, Error }
 
 @Composable
 fun StatusBadge(
@@ -246,14 +246,17 @@ fun StatusBadge(
     val background = when (tone) {
         StatusTone.Success -> palette.success.copy(alpha = 0.16f)
         StatusTone.Neutral -> palette.textSecondary.copy(alpha = 0.16f)
+        StatusTone.Error -> palette.errorText.copy(alpha = 0.16f)
     }
     val contentColor = when (tone) {
         StatusTone.Success -> palette.successText
         StatusTone.Neutral -> palette.textSecondary
+        StatusTone.Error -> palette.errorText
     }
     val icon = when (tone) {
         StatusTone.Success -> Icons.Filled.CheckCircle
         StatusTone.Neutral -> Icons.Filled.Info
+        StatusTone.Error -> Icons.Filled.Warning
     }
     Row(
         modifier = modifier

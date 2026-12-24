@@ -160,6 +160,32 @@ private fun requireInt(obj: Json.Obj, name: String): Int {
         throw JsonException("field '$name' must be an integer")
     return v.toInt()
 }
+private fun requireIntInRange(obj: Json.Obj, name: String, min: Int, max: Int): Int {
+    val v = requireInt(obj, name)
+    if (v < min || v > max) throw JsonException("field '$name' out of range")
+    return v
+}
+private fun requireLongInRange(obj: Json.Obj, name: String, min: Long, max: Long): Long {
+    val v = requireNumber(obj, name)
+    if (v != Math.floor(v) || v < min.toDouble() || v > max.toDouble())
+        throw JsonException("field '$name' out of range")
+    return v.toLong()
+}
+private fun requireEnum(obj: Json.Obj, name: String, allowed: Set<String>): String {
+    val v = requireString(obj, name)
+    if (v !in allowed) throw JsonException("invalid $name '$v'")
+    return v
+}
+private fun requireEnumInt(obj: Json.Obj, name: String, allowed: Set<Int>): Int {
+    val v = requireInt(obj, name)
+    if (v !in allowed) throw JsonException("invalid $name '$v'")
+    return v
+}
+private fun requireObjectField(obj: Json.Obj, name: String): Json.Obj {
+    val v = obj.map[name] ?: throw JsonException("missing field '$name'")
+    if (v !is Json.Obj) throw JsonException("field '$name' must be an object")
+    return v
+}
 private fun requireNumber(obj: Json.Obj, name: String): Double {
     val v = obj.map[name] ?: throw JsonException("missing field '$name'")
     if (v !is Json.Num) throw JsonException("field '$name' must be a number")
@@ -188,6 +214,7 @@ private fun requireNoExtraFields(obj: Json.Obj, allowed: Set<String>) {
 }
 private val deviceIdPattern = "^[A-Za-z0-9_-]{8,64}$".toRegex()
 private val tokenPattern = "^[A-Za-z0-9_-]{32,256}$".toRegex()
+private val pairRequestTokenPattern = "^([A-Za-z0-9_-]{32,256}|[0-9]{9})$".toRegex()
 private val fingerprintPattern = "^[0-9a-f]{64}$".toRegex()
 private fun requireFingerprint(obj: Json.Obj, name: String): String {
     val v = requireString(obj, name)
@@ -203,7 +230,7 @@ data class PairRequest(
     val platform: String,
     val token: String,
     val deviceCertFingerprint: String,
-)
+) : SignalingMessage
 
 data class PairResult(
     val type: String,
@@ -212,7 +239,91 @@ data class PairResult(
     val success: Boolean,
     val macName: String?,
     val reason: String?,
+) : SignalingMessage
+
+data class VideoParams(
+    val codec: String,
+    val profile: String,
+    val level: Int,
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val bitrateBps: Int,
+    val keyframeIntervalMs: Int,
 )
+
+data class AudioParams(
+    val codec: String,
+    val sampleRate: Int,
+    val channels: Int,
+    val bitrateBps: Int,
+)
+
+data class SessionSecurity(
+    val keyHex: String,
+    val saltHex: String,
+    val ssrc: Long,
+)
+
+data class SessionOffer(
+    val type: String,
+    val version: Int,
+    val deviceId: String,
+    val sessionId: String,
+    val direction: String,
+    val transport: String,
+    val mediaPort: Int,
+    val video: VideoParams,
+    val audio: AudioParams,
+    val security: SessionSecurity,
+) : SignalingMessage
+
+data class SessionAnswer(
+    val type: String,
+    val version: Int,
+    val deviceId: String,
+    val sessionId: String,
+    val transport: String,
+    val mediaPort: Int,
+    val video: VideoParams,
+    val audio: AudioParams,
+) : SignalingMessage
+
+data class KeyframeRequest(
+    val type: String,
+    val version: Int,
+    val deviceId: String,
+    val sessionId: String,
+    val ssrc: Long,
+    val reason: String,
+) : SignalingMessage
+
+data class SessionStarted(
+    val type: String,
+    val version: Int,
+    val deviceId: String,
+    val sessionId: String,
+    val direction: String,
+) : SignalingMessage
+
+data class SessionStopped(
+    val type: String,
+    val version: Int,
+    val deviceId: String,
+    val sessionId: String,
+    val reason: String,
+) : SignalingMessage
+
+data class ConnectionFailed(
+    val type: String,
+    val version: Int,
+    val deviceId: String,
+    val sessionId: String,
+    val code: String,
+    val message: String,
+) : SignalingMessage
+
+sealed interface SignalingMessage
 
 data class QrPayload(
     val v: Int,
@@ -224,8 +335,74 @@ data class QrPayload(
 
 class ProtocolException(message: String) : Exception(message)
 
+private val directions = setOf("android_to_mac", "mac_to_android")
+private val transportTypes = setOf("wifi", "usb")
+private val videoCodecs = setOf("h264", "hevc")
+private val videoProfiles = setOf("constrained_baseline", "baseline", "main")
+private val audioCodecs = setOf("aac_lc")
+private val stopReasons = setOf(
+    "user_stopped", "capture_stopped", "permission_revoked",
+    "peer_disconnected", "connection_lost", "error",
+)
+private val failureCodes = setOf(
+    "peer_unreachable", "media_failed", "negotiation_failed", "timeout",
+    "capture_unavailable", "permission_denied", "protocol_error", "internal_error",
+)
+private val keyframeReasons = setOf("packet_loss", "decode_error", "quality_change", "startup")
+private val keyHexPattern = "^[0-9a-f]{64}$".toRegex()
+private val saltHexPattern = "^[0-9a-f]{8}$".toRegex()
+private val sessionIdPattern = "^[A-Za-z0-9_-]{8,64}$".toRegex()
+
+private fun parseVideoParams(obj: Json.Obj): VideoParams {
+    requireNoExtraFields(obj, setOf(
+        "codec", "profile", "level", "width", "height", "fps", "bitrate_bps", "keyframe_interval_ms",
+    ))
+    return VideoParams(
+        codec = requireEnum(obj, "codec", videoCodecs),
+        profile = requireEnum(obj, "profile", videoProfiles),
+        level = requireIntInRange(obj, "level", 30, 62),
+        width = requireIntInRange(obj, "width", 16, 1920),
+        height = requireIntInRange(obj, "height", 16, 1920),
+        fps = requireIntInRange(obj, "fps", 1, 30),
+        bitrateBps = requireIntInRange(obj, "bitrate_bps", 100_000, 50_000_000),
+        keyframeIntervalMs = requireIntInRange(obj, "keyframe_interval_ms", 100, 5000),
+    )
+}
+
+private fun parseAudioParams(obj: Json.Obj): AudioParams {
+    requireNoExtraFields(obj, setOf("codec", "sample_rate", "channels", "bitrate_bps"))
+    return AudioParams(
+        codec = requireEnum(obj, "codec", audioCodecs),
+        sampleRate = requireEnumInt(obj, "sample_rate", setOf(44100, 48000)),
+        channels = requireIntInRange(obj, "channels", 1, 2),
+        bitrateBps = requireIntInRange(obj, "bitrate_bps", 16_000, 512_000),
+    )
+}
+
+private fun requireSessionId(obj: Json.Obj): String {
+    val id = requireString(obj, "session_id")
+    if (!sessionIdPattern.matches(id)) throw JsonException("invalid session_id")
+    return id
+}
+
 object ProtocolParser {
-    const val VERSION = 1
+    const val VERSION = 2
+
+    fun parseSessionMessage(json: String): SignalingMessage {
+        val obj = requireObject(JsonParser.parse(json))
+        val type = requireString(obj, "type")
+        return when (type) {
+            "pair_request" -> parsePairRequest(json)
+            "pair_result" -> parsePairResult(json)
+            "session_offer" -> parseSessionOffer(json)
+            "session_answer" -> parseSessionAnswer(json)
+            "keyframe_request" -> parseKeyframeRequest(json)
+            "session_started" -> parseSessionStarted(json)
+            "session_stopped" -> parseSessionStopped(json)
+            "connection_failed" -> parseConnectionFailed(json)
+            else -> throw JsonException("unknown message type '$type'")
+        }
+    }
 
     fun parsePairRequest(json: String): PairRequest {
         val obj = requireObject(JsonParser.parse(json))
@@ -242,7 +419,7 @@ object ProtocolParser {
             deviceName = requireString(obj, "device_name"),
             platform = requireString(obj, "platform"),
             token = requireString(obj, "token").also {
-                if (!tokenPattern.matches(it)) throw JsonException("invalid token")
+                if (!pairRequestTokenPattern.matches(it)) throw JsonException("invalid token")
             },
             deviceCertFingerprint = requireFingerprint(obj, "device_cert_fingerprint"),
         )
@@ -273,6 +450,124 @@ object ProtocolParser {
                 throw JsonException("pair_result failure requires reason")
         }
         return PairResult("pair_result", VERSION, requireString(obj, "device_id"), success, macName, reason)
+    }
+
+    fun parseSessionOffer(json: String): SessionOffer {
+        val obj = requireObject(JsonParser.parse(json))
+        requireType(obj, "session_offer")
+        requireVersion(obj)
+        requireDeviceId(obj)
+        requireNoExtraFields(obj, setOf(
+            "type", "version", "device_id", "session_id", "direction",
+            "transport", "media_port", "video", "audio", "security",
+        ))
+        val security = requireObjectField(obj, "security")
+        requireNoExtraFields(security, setOf("key_hex", "salt_hex", "ssrc"))
+        val keyHex = requireString(security, "key_hex")
+        if (!keyHexPattern.matches(keyHex)) throw JsonException("invalid key_hex")
+        val saltHex = requireString(security, "salt_hex")
+        if (!saltHexPattern.matches(saltHex)) throw JsonException("invalid salt_hex")
+        return SessionOffer(
+            type = "session_offer",
+            version = VERSION,
+            deviceId = requireString(obj, "device_id"),
+            sessionId = requireSessionId(obj),
+            direction = requireEnum(obj, "direction", directions),
+            transport = requireEnum(obj, "transport", transportTypes),
+            mediaPort = requireIntInRange(obj, "media_port", 1024, 65535),
+            video = parseVideoParams(requireObjectField(obj, "video")),
+            audio = parseAudioParams(requireObjectField(obj, "audio")),
+            security = SessionSecurity(
+                keyHex = keyHex,
+                saltHex = saltHex,
+                ssrc = requireLongInRange(security, "ssrc", 1, 4_294_967_295L),
+            ),
+        )
+    }
+
+    fun parseSessionAnswer(json: String): SessionAnswer {
+        val obj = requireObject(JsonParser.parse(json))
+        requireType(obj, "session_answer")
+        requireVersion(obj)
+        requireDeviceId(obj)
+        requireNoExtraFields(obj, setOf(
+            "type", "version", "device_id", "session_id",
+            "transport", "media_port", "video", "audio",
+        ))
+        return SessionAnswer(
+            type = "session_answer",
+            version = VERSION,
+            deviceId = requireString(obj, "device_id"),
+            sessionId = requireSessionId(obj),
+            transport = requireEnum(obj, "transport", transportTypes),
+            mediaPort = requireIntInRange(obj, "media_port", 1024, 65535),
+            video = parseVideoParams(requireObjectField(obj, "video")),
+            audio = parseAudioParams(requireObjectField(obj, "audio")),
+        )
+    }
+
+    fun parseKeyframeRequest(json: String): KeyframeRequest {
+        val obj = requireObject(JsonParser.parse(json))
+        requireType(obj, "keyframe_request")
+        requireVersion(obj)
+        requireDeviceId(obj)
+        requireNoExtraFields(obj, setOf("type", "version", "device_id", "session_id", "ssrc", "reason"))
+        return KeyframeRequest(
+            type = "keyframe_request",
+            version = VERSION,
+            deviceId = requireString(obj, "device_id"),
+            sessionId = requireSessionId(obj),
+            ssrc = requireLongInRange(obj, "ssrc", 1, 4_294_967_295L),
+            reason = requireEnum(obj, "reason", keyframeReasons),
+        )
+    }
+
+    fun parseSessionStarted(json: String): SessionStarted {
+        val obj = requireObject(JsonParser.parse(json))
+        requireType(obj, "session_started")
+        requireVersion(obj)
+        requireDeviceId(obj)
+        requireNoExtraFields(obj, setOf("type", "version", "device_id", "session_id", "direction"))
+        return SessionStarted(
+            type = "session_started",
+            version = VERSION,
+            deviceId = requireString(obj, "device_id"),
+            sessionId = requireSessionId(obj),
+            direction = requireEnum(obj, "direction", directions),
+        )
+    }
+
+    fun parseSessionStopped(json: String): SessionStopped {
+        val obj = requireObject(JsonParser.parse(json))
+        requireType(obj, "session_stopped")
+        requireVersion(obj)
+        requireDeviceId(obj)
+        requireNoExtraFields(obj, setOf("type", "version", "device_id", "session_id", "reason"))
+        return SessionStopped(
+            type = "session_stopped",
+            version = VERSION,
+            deviceId = requireString(obj, "device_id"),
+            sessionId = requireSessionId(obj),
+            reason = requireEnum(obj, "reason", stopReasons),
+        )
+    }
+
+    fun parseConnectionFailed(json: String): ConnectionFailed {
+        val obj = requireObject(JsonParser.parse(json))
+        requireType(obj, "connection_failed")
+        requireVersion(obj)
+        requireDeviceId(obj)
+        requireNoExtraFields(obj, setOf("type", "version", "device_id", "session_id", "code", "message"))
+        val message = requireString(obj, "message")
+        if (message.isBlank() || message.length > 256) throw JsonException("invalid message")
+        return ConnectionFailed(
+            type = "connection_failed",
+            version = VERSION,
+            deviceId = requireString(obj, "device_id"),
+            sessionId = requireSessionId(obj),
+            code = requireEnum(obj, "code", failureCodes),
+            message = message,
+        )
     }
 
     fun parseQrPayload(json: String): QrPayload {

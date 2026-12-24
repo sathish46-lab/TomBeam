@@ -40,7 +40,8 @@ class NsdDiscovery(private val context: Context) {
                             val host = info.host?.hostAddress
                             val port = info.port
                             val attributes = info.attributes
-                            val macDeviceId = attributes["mac_device_id"]?.let { String(it, StandardCharsets.UTF_8) }
+                            val macDeviceId = attributes["mac_id"]?.let { String(it, StandardCharsets.UTF_8) }
+                                ?: attributes["mac_device_id"]?.let { String(it, StandardCharsets.UTF_8) }
                             if (host != null && port > 0) {
                                 mainHandler.post { onFound(DiscoveredService(host, port, macDeviceId)) }
                             }

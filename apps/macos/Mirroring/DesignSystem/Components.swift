@@ -189,7 +189,7 @@ struct DeviceCardView: View {
     let meta: String
     let statusLabel: String
     let statusTone: StatusTone
-    let actionTitle: String
+    let actionTitle: String?
     let action: () -> Void
     var phase: String? = nil
     @Environment(\.palette) private var palette
@@ -217,12 +217,14 @@ struct DeviceCardView: View {
                     .padding(.top, 2)
             }
             Spacer(minLength: 8)
-            SecondaryButton(
-                title: actionTitle,
-                expandsHorizontally: false,
-                action: action,
-                phase: phase
-            )
+            if let actionTitle {
+                SecondaryButton(
+                    title: actionTitle,
+                    expandsHorizontally: false,
+                    action: action,
+                    phase: phase
+                )
+            }
         }
         .padding(Tokens.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)

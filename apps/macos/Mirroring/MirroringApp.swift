@@ -1,31 +1,29 @@
 import SwiftUI
 import os
-import WebRTC
 import Network
 
 /// Handles incoming screen-share sessions from paired Android clients.
-/// Delegates to MirroringSessionReceiver for WebRTC peer connection management.
+/// Delegates to MirroringSessionReceiver for raw UDP/VideoToolbox media.
 final class MirroringSessionHandler: NSObject, ObservableObject {
 
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringSession")
     private static let testLog = OSLog(subsystem: "com.mirroring.macos", category: "TestState")
 
     var receiver: MirroringSessionReceiver?
-    weak var videoView: RTCMTLNSVideoView?
-    private let videoSizeObserver = VideoSizeObserver()
+    weak var videoView: VideoDisplayView?
 
-    /// Set callbacks for sending answer / ICE candidate back to the phone via TLS.
-    var onAnswer: ((String, String) -> Void)?
-    var onIceCandidate: ((String, RTCIceCandidate) -> Void)?
+    /// Callbacks for sending v2 signaling messages back to the phone via TLS.
+    var onAnswer: ((SessionAnswer) -> Void)?
+    var onKeyframeRequest: ((KeyframeRequest) -> Void)?
+    var onConnectionFailed: ((ConnectionFailed) -> Void)?
     var onStats: ((Int, Double, Int, Int) -> Void)? // fps, bitrateMbps, rttMs, framesPerSecond
     var onConnectionLost: (() -> Void)?
-    var onReconnect: (() -> Void)?
 
     /// Session state machine: idle, connecting, receiving, lost.
     /// "receiving" is only entered after the first decoded frame is reported.
     @Published var receiverState: ReceiverState = .idle
 
-    /// Frames decoded per second (from RTC stats).
+    /// Frames decoded per second.
     @Published var framesPerSecond = 0
 
     /// Increments per incoming session so the video renderer view is recreated
@@ -41,8 +39,8 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     /// Actual decoded video size (WxH) from frames, not packets. 0x0 when idle.
     var videoSize: CGSize = .zero
 
-    /// Media transport mode: wifi (WebRTC over network), usb (real USB media path),
-    /// or none (idle). Not the signaling address.
+    /// Media transport mode: wifi (raw UDP), usb (not yet implemented), or none.
+    /// Not the signaling address.
     var connectionMode: ConnectionMode = .none
 
     /// Current session id (first 8 chars logged in TESTSTATE).
@@ -61,13 +59,6 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
 
     /// TESTSTATE log timer: fires every 1 s while the app runs.
     private var testStateTimer: Timer?
-
-    /// Automatic reconnect retry state (tied to network, backoff, 2-minute cap).
-    private var reconnectAttempts = 0
-    private let maxReconnectAttempts = 0 // 0 = unlimited (network-tied)
-    private var reconnectStartTime: Date? = nil
-    private let maxReconnectTotalInterval: TimeInterval = 120 // 2 minutes
-    private var reconnectTimer: Timer?
 
     /// Whether a frame has ever been decoded in the current session.
     private var hasReceivedFrame = false
@@ -91,13 +82,6 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        videoSizeObserver.onSize = { [weak self] size in
-            guard size.width > 0, size.height > 0 else { return }
-            os_log("MirroringSessionHandler: video size %{public}.0fx%{public}.0f",
-                   log: Self.log, type: .info, size.width, size.height)
-            self?.setVideoAspectRatio(size.width / size.height)
-            self?.videoSize = size
-        }
         startStaleFrameMonitor()
         startPathMonitor()
         startTestStateTimer()
@@ -123,42 +107,39 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     deinit {
         pathMonitor?.cancel()
         stopTestStateTimer()
+        stopStaleFrameMonitor()
+        stopConnectingTimeout()
     }
 
-    /// Called when a remote video track is added; updates the tracked aspect ratio.
-    func setVideoAspectRatio(_ ratio: CGFloat) {
-        guard ratio.isFinite, ratio > 0 else { return }
-        DispatchQueue.main.async {
-            self.videoAspectRatio = ratio
-        }
-    }
-
-    func setVideoRenderer(_ view: RTCMTLNSVideoView) {
-        self.videoView = view
-        view.delegate = videoSizeObserver
+    func setVideoRenderer(_ view: VideoDisplayView) {
+        videoView = view
         receiver?.setVideoRenderer(view)
     }
 
-    /// Transition to receiving once the first frame is decoded.
-    func markFrameReceived() {
+    /// Transition to receiving once the first frame is decoded and refresh size.
+    func markFrameReceived(size: CGSize) {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         lastFrameTimeMs = now
+        if size.width > 0, size.height > 0 {
+            videoSize = size
+            let ratio = size.width / size.height
+            if ratio.isFinite, ratio > 0 {
+                videoAspectRatio = ratio
+            }
+        }
         guard !hasReceivedFrame else { return }
         hasReceivedFrame = true
         guard receiverState == .connecting else { return }
         stopConnectingTimeout()
-        DispatchQueue.main.async {
-            self.receiverState = .receiving
-            os_log("MirroringSessionHandler: first frame received, state -> receiving",
-                   log: Self.log, type: .info)
-        }
+        receiverState = .receiving
+        os_log("MirroringSessionHandler: first frame received, state -> receiving",
+               log: Self.log, type: .info)
     }
 
     /// Stop everything and go idle.
     func goIdle() {
-        stopReconnectTimer()
         stopConnectingTimeout()
-        receiver?.stop()
+        receiver?.stopAndWait()
         receiver = nil
         videoView = nil
         hasReceivedFrame = false
@@ -167,113 +148,117 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         connectionMode = .none
         sessionId = nil
         videoSize = .zero
-        DispatchQueue.main.async {
-            self.receiverState = .idle
-            self.debugStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
-        }
+        receiverState = .idle
+        debugStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
         os_log("MirroringSessionHandler: session stopped, state -> idle",
                log: Self.log, type: .info)
     }
 
     /// Called by the TLS server when a session signaling message arrives.
-    func handleSignalingMessage(_ text: String, from deviceId: String) {
-        guard let data = text.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = json["type"] as? String else {
+    func handleSignalingMessage(_ text: String, from deviceId: String, remoteHost: String? = nil) {
+        DispatchQueue.main.async { [weak self] in
+            self?.processSignalingMessage(text, remoteHost: remoteHost)
+        }
+    }
+
+    private func processSignalingMessage(_ text: String, remoteHost: String?) {
+        let message: SignalingMessage
+        do {
+            message = try SignalingParser.parse(text)
+        } catch {
+            os_log("MirroringSessionHandler: invalid signaling message: %{public}@",
+                   log: Self.log, type: .error, String(describing: error))
             return
         }
 
-        switch type {
-        case "session_offer":
-            // Fully tear down the old receiver, PeerConnection, track and
-            // renderer before creating a new one. Clear videoView so the new
-            // renderer is bound from makeNSView, not a stored property.
+        switch message {
+        case .sessionOffer(let offer):
             goIdle()
-            connectionMode = .wifi
-            sessionId = json["session_id"] as? String
+            guard offer.direction == "android_to_mac" else {
+                let failure = ConnectionFailed(
+                    version: SignalingParser.version,
+                    deviceId: CertificateStore.deviceId,
+                    sessionId: offer.sessionId,
+                    code: "negotiation_failed",
+                    message: "Unsupported session direction."
+                )
+                onConnectionFailed?(failure)
+                return
+            }
+            connectionMode = offer.transport == "wifi" ? .wifi : .usb
+            sessionId = offer.sessionId
             let newReceiver = makeReceiver()
             receiver = newReceiver
-            DispatchQueue.main.async {
-                self.sessionGeneration += 1
-                self.receiverState = .connecting
-                self.debugStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
-            }
+            sessionGeneration += 1
+            receiverState = .connecting
+            debugStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
             startConnectingTimeout()
-            _ = newReceiver.handleSignalingMessage(text, from: deviceId)
-        case "session_stopped", "connection_failed":
-            goIdle()
-        default:
-            receiver?.handleSignalingMessage(text, from: deviceId)
+            newReceiver.start(offer: offer, remoteHost: remoteHost)
+        case .sessionStopped(let stopped):
+            os_log("MirroringSessionHandler: session stopped by peer session=%{public}@ reason=%{public}@",
+                   log: Self.log, type: .info, stopped.sessionId, stopped.reason)
+            if sessionId == nil || stopped.sessionId == sessionId {
+                goIdle()
+            }
+        case .connectionFailed(let failed):
+            os_log("MirroringSessionHandler: connection failed by peer code=%{public}@ message=%{public}@",
+                   log: Self.log, type: .error, failed.code, failed.message)
+            if sessionId == nil || failed.sessionId == sessionId {
+                goIdle()
+            }
+        case .sessionStarted(let started):
+            os_log("MirroringSessionHandler: session started by peer session=%{public}@",
+                   log: Self.log, type: .info, started.sessionId)
+        case .keyframeRequest:
+            // Mac is the receiver in this direction; the phone requests nothing from us.
+            break
+        case .sessionAnswer, .pairRequest, .pairResult:
+            break
         }
     }
 
     private func makeReceiver() -> MirroringSessionReceiver {
-        let receiver = MirroringSessionReceiver()
-        receiver.onAnswer = { [weak self] sessionId, sdp in
-            self?.onAnswer?(sessionId, sdp)
+        let created = MirroringSessionReceiver()
+        created.onAnswer = { [weak self] answer in
+            self?.onAnswer?(answer)
         }
-        receiver.onIceCandidate = { [weak self] sessionId, candidate in
-            self?.onIceCandidate?(sessionId, candidate)
+        created.onKeyframeRequest = { [weak self] request in
+            self?.onKeyframeRequest?(request)
         }
-        receiver.onStats = { [weak self] fps, bitrateMbps, rttMs, framesPerSecond in
+        created.onConnectionFailed = { [weak self] failedSessionId, code, message in
+            DispatchQueue.main.async {
+                self?.handleReceiverFailure(sessionId: failedSessionId, code: code, message: message)
+            }
+        }
+        created.onStats = { [weak self] fps, bitrateMbps, rttMs, framesPerSecond in
             DispatchQueue.main.async {
                 self?.debugStats = DebugStats(fps: fps, bitrateMbps: bitrateMbps, rttMs: rttMs, framesPerSecond: framesPerSecond)
                 self?.framesPerSecond = framesPerSecond
             }
         }
-        receiver.onFrameReceived = { [weak self] in
-            self?.markFrameReceived()
-        }
-        receiver.onConnectionLost = { [weak self, weak receiver] in
+        created.onDecodedFrame = { [weak self] size in
             DispatchQueue.main.async {
-                guard let self, self.receiver === receiver else { return }
-                self.receiverState = .lost
-                self.onConnectionLost?()
+                self?.markFrameReceived(size: size)
             }
         }
-        receiver.onReconnect = { [weak self] in
-            self?.scheduleReconnect()
-        }
-        receiver.onVideoTrackAdded = { track in
-            os_log("MirroringSessionHandler: remote video track added", log: Self.log, type: .info)
-            _ = track
-        }
-        return receiver
+        return created
+    }
+
+    private func handleReceiverFailure(sessionId failedSessionId: String, code: String, message: String) {
+        let failure = ConnectionFailed(
+            version: SignalingParser.version,
+            deviceId: CertificateStore.deviceId,
+            sessionId: failedSessionId,
+            code: code,
+            message: message
+        )
+        onConnectionFailed?(failure)
+        goIdle()
     }
 
     /// Stop everything and go idle.
     func stop() {
         goIdle()
-    }
-
-    /// Schedule an automatic reconnect with exponential backoff, capped at
-    /// 2 minutes. After the cap, only a manual Reconnect button can restart.
-    private func scheduleReconnect() {
-        // If we've been retrying for more than 2 minutes, stop auto-retrying.
-        if let start = reconnectStartTime,
-           Date().timeIntervalSince(start) > maxReconnectTotalInterval {
-            os_log("MirroringSessionHandler: reconnect budget (2 min) exhausted",
-                   log: Self.log, type: .info)
-            return
-        }
-        if reconnectStartTime == nil {
-            reconnectStartTime = Date()
-        }
-        reconnectAttempts += 1
-        let backoff = min(pow(2.0, Double(reconnectAttempts - 1)) * 2.0, 30.0)
-        os_log("MirroringSessionHandler: scheduling reconnect attempt %{public}d (backoff %{public}.1fs)",
-               log: Self.log, type: .info, reconnectAttempts, backoff)
-        reconnectTimer?.invalidate()
-        reconnectTimer = Timer.scheduledTimer(withTimeInterval: backoff, repeats: false) { [weak self] _ in
-            self?.onReconnect?()
-        }
-    }
-
-    private func stopReconnectTimer() {
-        reconnectTimer?.invalidate()
-        reconnectTimer = nil
-        reconnectAttempts = 0
-        reconnectStartTime = nil
     }
 
     /// Start the 10 s connecting timeout. If no first frame arrives within
@@ -284,16 +269,27 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
             guard let self, self.receiverState == .connecting else { return }
             os_log("MirroringSessionHandler: connecting timeout 10 s, state -> lost",
                    log: Self.log, type: .info)
-            DispatchQueue.main.async {
-                self.receiverState = .lost
-                self.onConnectionLost?()
-            }
+            self.markLost()
         }
     }
 
     private func stopConnectingTimeout() {
         connectingTimeoutTimer?.invalidate()
         connectingTimeoutTimer = nil
+    }
+
+    private func markLost() {
+        guard receiverState != .lost else { return }
+        stopConnectingTimeout()
+        receiver?.stopAndWait()
+        receiver = nil
+        videoView = nil
+        hasReceivedFrame = false
+        lastFrameTimeMs = 0
+        framesPerSecond = 0
+        connectionMode = .none
+        receiverState = .lost
+        onConnectionLost?()
     }
 
     // MARK: - TESTSTATE log timer
@@ -343,25 +339,27 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         guard now - lastFrameTimeMs > 3000 else { return }
         os_log("MirroringSessionHandler: no frame for 3 s, state -> lost",
                log: Self.log, type: .info)
-        DispatchQueue.main.async {
-            self.receiverState = .lost
-            self.onConnectionLost?()
-        }
-    }
-}
-
-private final class VideoSizeObserver: NSObject, RTCVideoViewDelegate {
-    var onSize: ((CGSize) -> Void)?
-
-    func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
-        onSize?(size)
+        markLost()
     }
 }
 
 struct MainWindowView: View {
+    @Environment(\.openWindow) private var openWindow
+    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+
     var body: some View {
         AppRoot {
             RootView()
+        }
+        .onChange(of: sessionHandler.receiverState) { _, newState in
+            if newState == .connecting || newState == .receiving {
+                openWindow(id: "mirroring")
+            }
+        }
+        .onAppear {
+            if sessionHandler.receiverState != .idle {
+                openWindow(id: "mirroring")
+            }
         }
     }
 }

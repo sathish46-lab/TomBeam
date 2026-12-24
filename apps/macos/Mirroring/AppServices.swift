@@ -1,6 +1,5 @@
 import Foundation
 import Security
-import WebRTC
 import os
 
 /// Owns the long-lived pairing, USB and session objects and wires the TLS
@@ -34,20 +33,21 @@ final class AppServices: ObservableObject {
         self.usbManager = usb
         self.serverPort = port
 
-        handler.onAnswer = { [weak self] sessionId, sdp in
-            self?.tlsServer?.broadcast(text: Self.sessionAnswer(sessionId: sessionId, sdp: sdp))
+        handler.onAnswer = { [weak self] answer in
+            guard let text = SignalingEncoder.encode(answer) else { return }
+            self?.tlsServer?.broadcast(text: text)
         }
-        handler.onIceCandidate = { [weak self] sessionId, candidate in
-            self?.tlsServer?.broadcast(text: Self.iceCandidate(sessionId: sessionId, candidate: candidate))
+        handler.onKeyframeRequest = { [weak self] request in
+            guard let text = SignalingEncoder.encode(request) else { return }
+            self?.tlsServer?.broadcast(text: text)
+        }
+        handler.onConnectionFailed = { [weak self] failure in
+            guard let text = SignalingEncoder.encode(failure) else { return }
+            self?.tlsServer?.broadcast(text: text)
         }
         handler.onConnectionLost = { [weak handler] in
             DispatchQueue.main.async {
                 handler?.receiverState = .lost
-            }
-        }
-        handler.onReconnect = { [weak handler] in
-            DispatchQueue.main.async {
-                handler?.goIdle()
             }
         }
 
@@ -92,36 +92,4 @@ final class AppServices: ObservableObject {
     }
 
     var boundPort: UInt16 { tlsServer?.port ?? 0 }
-
-    private static func sessionAnswer(sessionId: String, sdp: String) -> String {
-        let body: [String: Any] = [
-            "type": "session_answer",
-            "version": 1,
-            "device_id": CertificateStore.deviceId,
-            "session_id": sessionId,
-            "sdp": sdp,
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: body),
-              let text = String(data: data, encoding: .utf8) else {
-            return ""
-        }
-        return text
-    }
-
-    private static func iceCandidate(sessionId: String, candidate: RTCIceCandidate) -> String {
-        let body: [String: Any] = [
-            "type": "ice_candidate",
-            "version": 1,
-            "device_id": CertificateStore.deviceId,
-            "session_id": sessionId,
-            "candidate": candidate.sdp,
-            "sdp_mid": candidate.sdpMid ?? "",
-            "sdp_mline_index": candidate.sdpMLineIndex,
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: body),
-              let text = String(data: data, encoding: .utf8) else {
-            return ""
-        }
-        return text
-    }
 }

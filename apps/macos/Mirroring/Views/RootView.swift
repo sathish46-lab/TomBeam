@@ -4,6 +4,7 @@ import SwiftUI
 struct RootView: View {
     @State private var selection: SidebarItem? = .devices
     @EnvironmentObject private var pairingViewModel: PairingViewModel
+    @EnvironmentObject private var usbManager: USBDeviceManager
     @Environment(\.openWindow) private var openWindow
     @Environment(\.palette) private var palette
 
@@ -30,16 +31,21 @@ struct RootView: View {
         switch currentPage {
         case .devices:
             HomeView(
-                state: pairingViewModel.pairedDevices.isEmpty ? .empty : .connected(pairingViewModel.pairedDevices),
+                state: .connected(pairingViewModel.pairedDevices),
                 onPair: { selection = .pair },
                 onOpenMirroringWindow: openMirroringWindow,
-                onRetry: {}
+                onRetry: {},
+                usbDevices: usbManager.devices,
+                reverseTunnelActive: usbManager.reverseTunnelActive
             )
         case .pair:
             PairView(
                 state: pairingViewModel.uiState,
                 onGenerate: pairingViewModel.generateCode,
                 onRetry: pairingViewModel.generateCode,
+                onCancel: {
+                    pairingViewModel.done()
+                },
                 onDone: {
                     pairingViewModel.done()
                     selection = .devices

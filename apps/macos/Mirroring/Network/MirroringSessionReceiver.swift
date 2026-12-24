@@ -1,494 +1,227 @@
-import WebRTC
+import CoreMedia
 import Foundation
 import os
 
-/// Handles incoming screen-share sessions from paired Android clients on the Mac.
-/// Creates an RTCPeerConnection, processes SDP offer/answer and ICE candidates,
-/// and renders the remote video track.
-///
-/// All mutable state and all WebRTC calls are serialized on `queue` so the
-/// receiver is safe to start/stop repeatedly (stress test) and safe to call
-/// from WebRTC's signaling/network threads.
-final class MirroringSessionReceiver: NSObject, RTCPeerConnectionDelegate {
-
+/// Handles one incoming Android -> Mac raw-media session.
+/// Owns the UDP receiver, VideoToolbox decoder and frame delivery to the display view.
+final class MirroringSessionReceiver {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringSession")
 
-    /// Serializes every mutation of peer-connection state and every WebRTC call.
     private let queue = DispatchQueue(label: "com.mirroring.macos.receiver")
     private let queueKey = DispatchSpecificKey<Void>()
+    private let statsLock = NSLock()
 
-    private var peerConnection: RTCPeerConnection?
-    private var pcFactory: RTCPeerConnectionFactory?
-    private var videoTrack: RTCVideoTrack?
-    private var videoRenderer: RTCMTLNSVideoView?
+    private var media: RawMediaReceiver?
+    private var decoder: H264VideoDecoder?
+    private var videoView: VideoDisplayView?
+    private var latestSampleBuffer: CMSampleBuffer?
     private var sessionId: String?
-    private var remoteDescriptionSet = false
-    private var pendingRemoteCandidates: [RTCIceCandidate] = []
-    private var isStopping = false
+    private var remoteSsrc: UInt32 = 0
 
-    // Stats collection for debug overlay
     private var statsTimer: DispatchSourceTimer?
-    private var lastBytesReceived: Int64 = 0
-    private var lastFramesDecoded: Int64 = 0
+    private var totalBytes: Int64 = 0
+    private var framesDecoded: Int64 = 0
+    private var lastBytes: Int64 = 0
+    private var lastFrames: Int64 = 0
     private var lastStatsTimeMs: Int64 = 0
     private var lastRttMs: Int = 0
 
-    var onVideoTrackAdded: ((RTCVideoTrack) -> Void)?
-    var onAnswer: ((String, String) -> Void)?
-    var onIceCandidate: ((String, RTCIceCandidate) -> Void)?
-    var onStats: ((Int, Double, Int, Int) -> Void)? // fps, bitrateMbps, rttMs, framesPerSecond
-    var onFrameReceived: (() -> Void)?
-    var onConnectionLost: (() -> Void)?
-    var onReconnect: (() -> Void)?
+    private var stopped = false
+    private var lastKeyframeRequestMs: Int64 = 0
 
-    override init() {
-        super.init()
+    var onAnswer: ((SessionAnswer) -> Void)?
+    var onKeyframeRequest: ((KeyframeRequest) -> Void)?
+    var onStats: ((Int, Double, Int, Int) -> Void)?
+    var onDecodedFrame: ((CGSize) -> Void)?
+    var onConnectionFailed: ((String, String, String) -> Void)?
+
+    init() {
         queue.setSpecific(key: queueKey, value: ())
     }
 
-    /// Set the view where remote video will be called from any thread.
-    func setVideoRenderer(_ view: RTCMTLNSVideoView?) {
-        queue.async { [weak self] in
-            self?._setVideoRenderer(view)
-        }
-    }
-
-    private func _setVideoRenderer(_ view: RTCMTLNSVideoView?) {
-        if let old = videoRenderer, let track = videoTrack {
-            track.remove(old)
-        }
-        videoRenderer = view
-        if let track = videoTrack, let renderer = view {
-            os_log("MirroringSessionReceiver: attaching existing video track to new renderer",
-                   log: Self.log, type: .info)
-            track.add(renderer)
-        }
-    }
-
-    /// Called by the TLS server when a session signaling message arrives.
-    func handleSignalingMessage(_ text: String, from deviceId: String) -> String? {
-        guard let data = text.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = json["type"] as? String else {
-            os_log("MirroringSessionReceiver: invalid JSON message", log: Self.log, type: .error)
-            return nil
-        }
-
-        switch type {
-        case "session_offer":
-            return handleOffer(json: json)
-        case "ice_candidate":
-            handleIceCandidate(json: json)
-            return nil
-        case "session_stopped":
-            os_log("MirroringSessionReceiver: session stopped by peer", log: Self.log, type: .info)
-            stop()
-            return nil
-        case "connection_failed":
-            os_log("MirroringSessionReceiver: connection failed from peer", log: Self.log, type: .error)
-            stop()
-            return nil
-        default:
-            os_log("MirroringSessionReceiver: unhandled message type %{public}@",
-                   log: Self.log, type: .info, type)
-            return nil
-        }
-    }
-
-    // MARK: - Offer / Answer
-
-    private func handleOffer(json: [String: Any]) -> String? {
-        queue.async { [weak self] in
-            self?._handleOffer(json: json)
-        }
-        return nil
-    }
-
-    private func _handleOffer(json: [String: Any]) {
-        guard let sdpString = json["sdp"] as? String,
-              let offerSessionId = json["session_id"] as? String,
-              !offerSessionId.isEmpty else {
-            os_log("MirroringSessionReceiver: invalid session_offer",
-                   log: Self.log, type: .error)
-            return
-        }
-        os_log("MirroringSessionReceiver: handling offer, session=%{public}@",
-               log: Self.log, type: .info, offerSessionId)
-        self.sessionId = offerSessionId
-        self.remoteDescriptionSet = false
-        self.isStopping = false
-        self.pendingRemoteCandidates.removeAll()
-
-        let sdp = RTCSessionDescription(type: .offer, sdp: sdpString)
-        ensurePeerConnection()
-        startStats()
-
-        peerConnection?.setRemoteDescription(sdp, completionHandler: { [weak self] error in
-            if let error = error {
-                os_log("MirroringSessionReceiver: setRemoteDescription failed: %{public}@",
-                       log: Self.log, type: .error, error.localizedDescription)
-                return
+    func setVideoRenderer(_ view: VideoDisplayView?) {
+        if Thread.isMainThread {
+            videoView = view
+            if let view, let latestSampleBuffer {
+                view.enqueue(latestSampleBuffer)
             }
-            os_log("MirroringSessionReceiver: remote description set", log: Self.log, type: .info)
-            guard let self = self else { return }
-            self.queue.async {
-                self.remoteDescriptionSet = true
-                self.pendingRemoteCandidates.forEach { self.peerConnection?.add($0) }
-                self.pendingRemoteCandidates.removeAll()
-                self.createAnswer()
-            }
-        })
-    }
-
-    private func createAnswer() {
-        guard let pc = peerConnection else { return }
-
-        let constraints = RTCMediaConstraints(mandatoryConstraints: nil,
-                                              optionalConstraints: nil)
-        pc.answer(for: constraints, completionHandler: { [weak self] sdp, error in
-            if let error = error {
-                os_log("MirroringSessionReceiver: createAnswer failed: %{public}@",
-                       log: Self.log, type: .error, error.localizedDescription)
-                return
-            }
-            guard let sdp = sdp else { return }
-            self?.queue.async {
-                self?.peerConnection?.setLocalDescription(sdp, completionHandler: { [weak self] error in
-                    if let error = error {
-                        os_log("MirroringSessionReceiver: setLocalDescription failed: %{public}@",
-                               log: Self.log, type: .error, error.localizedDescription)
-                        return
-                    }
-                    os_log("MirroringSessionReceiver: local description set", log: Self.log, type: .info)
-                    guard let self = self, let sessionId = self.sessionId else { return }
-                    self.onAnswer?(sessionId, sdp.sdp)
-                })
-            }
-        })
-    }
-
-    // MARK: - ICE Candidate
-
-    private func handleIceCandidate(json: [String: Any]) {
-        queue.async {
-            guard let candidateString = json["candidate"] as? String,
-                  let sdpMLineIndex = json["sdp_mline_index"] as? Int32 else {
-                os_log("MirroringSessionReceiver: invalid ice_candidate",
-                       log: Self.log, type: .error)
-                return
-            }
-            let sdpMid = (json["sdp_mid"] as? String) ?? ""
-
-            let candidate = RTCIceCandidate(sdp: candidateString,
-                                            sdpMLineIndex: sdpMLineIndex,
-                                            sdpMid: sdpMid)
-            if self.remoteDescriptionSet {
-                self.peerConnection?.add(candidate)
-            } else {
-                self.pendingRemoteCandidates.append(candidate)
-            }
-        }
-    }
-
-    // MARK: - PeerConnection setup
-
-    private func ensurePeerConnection() {
-        guard peerConnection == nil else { return }
-
-        let encoderFactory = RTCDefaultVideoEncoderFactory()
-        let decoderFactory = RTCDefaultVideoDecoderFactory()
-
-        pcFactory = RTCPeerConnectionFactory(encoderFactory: encoderFactory,
-                                              decoderFactory: decoderFactory)
-
-        let config = RTCConfiguration()
-        config.iceServers = [] // No STUN/TURN - LAN only
-
-        let constraints = RTCMediaConstraints(mandatoryConstraints: nil,
-                                               optionalConstraints: nil)
-
-        peerConnection = pcFactory?.peerConnection(with: config,
-                                                    constraints: constraints,
-                                                    delegate: self)
-
-        os_log("MirroringSessionReceiver: peer connection created", log: Self.log, type: .info)
-    }
-
-    // MARK: - RTCPeerConnectionDelegate
-
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didAdd stream: RTCMediaStream) {
-        queue.async { [weak self] in
-            guard let self = self, !self.isStopping else { return }
-            os_log("MirroringSessionReceiver: did add stream", log: Self.log, type: .info)
-            for track in stream.videoTracks {
-                self.attachVideoTrack(track)
-            }
-        }
-    }
-
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didAdd receiver: RTCRtpReceiver,
-                        streams mediaStreams: [RTCMediaStream]) {
-        queue.async { [weak self] in
-            guard let self = self, !self.isStopping else { return }
-            os_log("MirroringSessionReceiver: did add receiver", log: Self.log, type: .info)
-            self.attachVideoTrack(receiver.track)
-        }
-    }
-
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didStartReceivingOn transceiver: RTCRtpTransceiver) {
-        queue.async { [weak self] in
-            guard let self = self, !self.isStopping else { return }
-            os_log("MirroringSessionReceiver: did start receiving on transceiver",
-                   log: Self.log, type: .info)
-            self.attachVideoTrack(transceiver.receiver.track)
-        }
-    }
-
-    private func attachVideoTrack(_ track: RTCMediaStreamTrack?) {
-        guard let videoTrack = track as? RTCVideoTrack else {
-            os_log("MirroringSessionReceiver: attachVideoTrack track is not RTCVideoTrack",
-                   log: Self.log, type: .info)
-            return
-        }
-        if let existing = self.videoTrack, existing.trackId == videoTrack.trackId { return }
-        if let existing = self.videoTrack, let renderer = videoRenderer {
-            existing.remove(renderer)
-        }
-        self.videoTrack = videoTrack
-        if let renderer = videoRenderer {
-            os_log("MirroringSessionReceiver: attaching video track to renderer",
-                   log: Self.log, type: .info)
-            videoTrack.add(renderer)
         } else {
-            os_log("MirroringSessionReceiver: video track added but renderer is nil",
-                   log: Self.log, type: .info)
-        }
-        // Frame dimensions arrive through RTCMTLNSVideoView's delegate.
-        onVideoTrackAdded?(videoTrack)
-    }
-
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didRemove stream: RTCMediaStream) {
-        queue.async { [weak self] in
-            guard let self = self, !self.isStopping else { return }
-            os_log("MirroringSessionReceiver: did remove stream", log: Self.log, type: .info)
-            self.stop()
-        }
-    }
-
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didChange newState: RTCPeerConnectionState) {
-        queue.async { [weak self] in
-            guard let self = self, !self.isStopping else { return }
-            os_log("MirroringSessionReceiver: connection state changed to %{public}ld",
-                   log: Self.log, type: .info, newState.rawValue)
-            if newState == .failed || newState == .disconnected || newState == .closed {
-                self.stop()
-                self.onConnectionLost?()
+            DispatchQueue.main.async { [weak self] in
+                self?.setVideoRenderer(view)
             }
         }
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didChange iceConnectionState: RTCIceConnectionState) {
+    func start(offer: SessionOffer, remoteHost: String?) {
         queue.async { [weak self] in
-            guard let self = self, !self.isStopping else { return }
-            os_log("MirroringSessionReceiver: ICE state changed to %{public}ld",
-                   log: Self.log, type: .info, iceConnectionState.rawValue)
-            if iceConnectionState == .failed || iceConnectionState == .disconnected ||
-                iceConnectionState == .closed {
-                self.stop()
-                self.onConnectionLost?()
-            }
+            self?._start(offer: offer, remoteHost: remoteHost)
         }
     }
 
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didChange iceGatheringState: RTCIceGatheringState) {
-        // No-op
-    }
-
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didRemove candidates: [RTCIceCandidate]) {
-        // No-op
-    }
-
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didOpen dataChannel: RTCDataChannel) {
-        // No-op
-    }
-
-    func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {
-        // No-op
-    }
-
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didChange signalingState: RTCSignalingState) {
-        // No-op
-    }
-
-    func peerConnection(_ peerConnection: RTCPeerConnection,
-                        didGenerate candidate: RTCIceCandidate) {
-        queue.async { [weak self] in
-            guard let self = self, let sessionId = self.sessionId, !self.isStopping else { return }
-            self.onIceCandidate?(sessionId, candidate)
-        }
-    }
-
-    // MARK: - Teardown
-
-    /// Stop the session. Safe to call from any thread, idempotent.
     func stop() {
-        queue.async { self._stop() }
+        queue.async { [weak self] in
+            self?._stop()
+        }
     }
 
-    /// Stop and wait until teardown completes. Used before handing the shared
-    /// video view to a new receiver so the old track cannot detach from the
-    /// renderer after the new track has attached.
     func stopAndWait() {
         if DispatchQueue.getSpecific(key: queueKey) != nil {
             _stop()
             return
         }
-        queue.sync { self._stop() }
+        queue.sync { _stop() }
     }
 
-    /// Must be called on `queue`.
-    private func _stop() {
-        guard !isStopping else { return }
-        isStopping = true
-        stopStats()
+    private func _start(offer: SessionOffer, remoteHost: String?) {
+        guard !stopped else { return }
+        sessionId = offer.sessionId
+        remoteSsrc = offer.security.ssrc
+        os_log("MirroringSessionReceiver: starting raw session=%{public}@ remote=%{public}@",
+               log: Self.log, type: .info, offer.sessionId, remoteHost ?? "unknown")
 
-        if let track = videoTrack, let renderer = videoRenderer {
-            track.remove(renderer)
+        let newMedia = RawMediaReceiver()
+        let newDecoder = H264VideoDecoder()
+        media = newMedia
+        decoder = newDecoder
+
+        newMedia.onAnswer = { [weak self] answer in
+            self?.onAnswer?(answer)
         }
-        videoTrack = nil
-        videoRenderer = nil
+        newMedia.onConnectionFailed = { [weak self] code, message in
+            guard let self else { return }
+            let session = self.sessionId ?? offer.sessionId
+            os_log("MirroringSessionReceiver: media failed code=%{public}@ message=%{public}@",
+                   log: Self.log, type: .error, code, message)
+            self.onConnectionFailed?(session, code, message)
+        }
+        newMedia.onKeyframeRequest = { [weak self] request in
+            self?.onKeyframeRequest?(request)
+        }
+        newMedia.onPacket = { [weak self] count in
+            guard let self else { return }
+            self.statsLock.lock()
+            self.totalBytes += Int64(count)
+            self.statsLock.unlock()
+        }
+        newMedia.onRttUpdated = { [weak self] rtt in
+            guard let self else { return }
+            self.statsLock.lock()
+            self.lastRttMs = rtt
+            self.statsLock.unlock()
+        }
+        newMedia.onVideoFrame = { frame in
+            newDecoder.decode(frame)
+        }
 
-        peerConnection?.close()
-        peerConnection = nil
-        pcFactory = nil
+        newDecoder.onDecodedFrame = { [weak self] sampleBuffer, size in
+            guard let self else { return }
+            self.statsLock.lock()
+            self.framesDecoded += 1
+            self.statsLock.unlock()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.latestSampleBuffer = sampleBuffer
+                self.videoView?.enqueue(sampleBuffer)
+            }
+            self.queue.async {
+                self.onDecodedFrame?(size)
+            }
+        }
+        newDecoder.onDecodeError = { [weak self] in
+            self?.requestKeyframe(reason: "decode_error")
+        }
 
-        sessionId = nil
-        remoteDescriptionSet = false
-        pendingRemoteCandidates.removeAll()
-        lastBytesReceived = 0
-        lastFramesDecoded = 0
-        lastStatsTimeMs = 0
-        lastRttMs = 0
-
-        os_log("MirroringSessionReceiver: session stopped", log: Self.log, type: .info)
+        newMedia.start(offer: offer)
+        startStats()
     }
 
-    /// Reconnect: tear down and signal the caller to start a new offer.
-    func reconnect() {
-        queue.async {
-            self._stop()
-            self.onReconnect?()
+    private func requestKeyframe(reason: String) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, let sessionId = self.sessionId else { return }
+            let now = Self.nowMs()
+            guard now - self.lastKeyframeRequestMs >= 500 else { return }
+            self.lastKeyframeRequestMs = now
+            self.onKeyframeRequest?(KeyframeRequest(
+                version: SignalingParser.version,
+                deviceId: CertificateStore.deviceId,
+                sessionId: sessionId,
+                ssrc: self.remoteSsrc,
+                reason: reason
+            ))
         }
     }
 
-    // MARK: - Stats collection for debug overlay
-
-    /// Must be called on `queue`.
     private func startStats() {
-        stopStats()
-        lastBytesReceived = 0
-        lastFramesDecoded = 0
+        statsTimer?.cancel()
+        statsLock.lock()
+        totalBytes = 0
+        framesDecoded = 0
+        lastBytes = 0
+        lastFrames = 0
+        lastStatsTimeMs = Self.nowMs()
         lastRttMs = 0
-        lastStatsTimeMs = Int64(Date().timeIntervalSince1970 * 1000)
+        statsLock.unlock()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
         timer.setEventHandler { [weak self] in
-            self?.collectStats()
+            self?.statsTick()
         }
         statsTimer = timer
         timer.resume()
     }
 
-    /// Must be called on `queue`.
     private func stopStats() {
         statsTimer?.cancel()
         statsTimer = nil
-        lastBytesReceived = 0
-        lastFramesDecoded = 0
-        lastRttMs = 0
-        lastStatsTimeMs = 0
     }
 
-    /// Must be called on `queue`.
-    private func collectStats() {
-        guard !isStopping, let pc = peerConnection else { return }
-        pc.statistics(completionHandler: { [weak self] report in
-            self?.queue.async {
-                self?.handleStats(report)
-            }
-        })
-    }
-
-    /// Must be called on `queue`.
-    private func handleStats(_ report: RTCStatisticsReport) {
-        guard !isStopping else { return }
-
-        var bytesReceived: Int64 = 0
-        var framesDecoded: Int64 = 0
-        var hasInboundVideo = false
-        for statistic in report.statistics.values {
-            let values = statistic.values
-            switch statistic.type {
-            case "inbound-rtp":
-                let kind = (values["kind"] as? String) ?? (values["mediaType"] as? String)
-                guard kind == "video" else { continue }
-                if let bytes = values["bytesReceived"] as? NSNumber {
-                    bytesReceived += bytes.int64Value
-                }
-                if let frames = values["framesDecoded"] as? NSNumber {
-                    framesDecoded += frames.int64Value
-                }
-                hasInboundVideo = true
-            case "candidate-pair":
-                let selected = (values["selected"] as? NSNumber)?.boolValue ?? false
-                let nominated = (values["nominated"] as? NSNumber)?.boolValue ?? false
-                if selected || nominated,
-                   let rtt = values["currentRoundTripTime"] as? NSNumber {
-                    lastRttMs = Int((rtt.doubleValue * 1000.0).rounded())
-                }
-            default:
-                break
-            }
-        }
-        guard hasInboundVideo else { return }
-
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let elapsedSeconds = Double(nowMs - lastStatsTimeMs) / 1000.0
-        guard elapsedSeconds > 0 else { return }
-
-        if bytesReceived < lastBytesReceived || framesDecoded < lastFramesDecoded {
-            lastBytesReceived = bytesReceived
-            lastFramesDecoded = framesDecoded
-            lastStatsTimeMs = nowMs
-            return
-        }
-
-        let bytesDelta = bytesReceived - lastBytesReceived
-        let framesDelta = framesDecoded - lastFramesDecoded
+    private func statsTick() {
+        guard !stopped else { return }
+        let now = Self.nowMs()
+        statsLock.lock()
+        let bytes = totalBytes
+        let frames = framesDecoded
+        let previousBytes = lastBytes
+        let previousFrames = lastFrames
+        let previousTime = lastStatsTimeMs
+        let rtt = lastRttMs
+        lastBytes = bytes
+        lastFrames = frames
+        lastStatsTimeMs = now
+        statsLock.unlock()
+        let elapsedMs = now - previousTime
+        guard elapsedMs > 0 else { return }
+        let elapsedSeconds = Double(elapsedMs) / 1000.0
+        let bytesDelta = max(0, bytes - previousBytes)
+        let framesDelta = max(0, frames - previousFrames)
         let fps = Int((Double(framesDelta) / elapsedSeconds).rounded())
-        let framesPerSecond = Int(framesDelta) // frames decoded this interval (1 s)
+        let framesPerSecond = Int(framesDelta)
         let bitrateMbps = Double(bytesDelta) * 8.0 / 1_000_000.0 / elapsedSeconds
-        lastBytesReceived = bytesReceived
-        lastFramesDecoded = framesDecoded
-        lastStatsTimeMs = nowMs
+        onStats?(fps, bitrateMbps, rtt, framesPerSecond)
+    }
 
-        // Signal that at least one frame has been decoded/rendered.
-        if framesDecoded > 0 {
-            onFrameReceived?()
+    private func _stop() {
+        guard !stopped else { return }
+        stopped = true
+        stopStats()
+        media?.stopAndWait()
+        media = nil
+        decoder?.stop()
+        decoder = nil
+        DispatchQueue.main.async { [weak self] in
+            self?.latestSampleBuffer = nil
+            self?.videoView?.clear()
         }
+        sessionId = nil
+        onAnswer = nil
+        onKeyframeRequest = nil
+        onStats = nil
+        onDecodedFrame = nil
+        onConnectionFailed = nil
+        os_log("MirroringSessionReceiver: session stopped", log: Self.log, type: .info)
+    }
 
-        os_log("MirroringSessionReceiver: stats fps=%{public}d mbps=%{public}.2f rtt=%{public}d frames=%{public}d",
-               log: Self.log, type: .debug, fps, bitrateMbps, lastRttMs, framesPerSecond)
-        onStats?(fps, bitrateMbps, lastRttMs, framesPerSecond)
+    private static func nowMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
     }
 }

@@ -44,8 +44,10 @@ build_mac() {
     CODE_SIGNING_ALLOWED=NO clean build
   rm -rf "$DIST/Mirroring.app" "$DIST/Mirroring.dmg"
   cp -R "$dd/Build/Products/Release/Mirroring.app" "$DIST/"
-  # "-" is ad-hoc signing; macOS may re-ask permissions after each rebuild.
-  codesign --force --deep --sign "${SIGN_IDENTITY:--}" "$DIST/Mirroring.app"
+  # Sign with entitlements; ad-hoc when no SIGN_IDENTITY is provided.
+  codesign --force --deep --sign "${SIGN_IDENTITY:--}" \
+    --entitlements "$ROOT/apps/macos/Mirroring/Mirroring.entitlements" \
+    "$DIST/Mirroring.app"
   codesign --verify --deep --strict "$DIST/Mirroring.app"
   local stage; stage="$(mktemp -d)"
   cp -R "$DIST/Mirroring.app" "$stage/"

@@ -37,7 +37,7 @@ final class TLSServerLoopbackTest: XCTestCase {
     }
 
     func testPairedDeviceIsRecognizedByFingerprint() {
-        let store = PairingStore()
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
         let fp = "ab" + String(repeating: "c", count: 62)
 
         // Unknown device is not paired before add.
@@ -60,19 +60,17 @@ final class TLSServerLoopbackTest: XCTestCase {
 
     func testPairedSurvivesNewStoreInstance() {
         let fp = "ab" + String(repeating: "c", count: 62)
+        let persistence = InMemoryPairingPersistence()
         do {
-            let store1 = PairingStore()
+            let store1 = PairingStore(persistence: persistence)
             store1.addPairedDevice(deviceId: "dev-persist", name: "Phone", platform: "android", fingerprint: fp)
         }
-        // New instance loads from Keychain.
-        let store2 = PairingStore()
+        let store2 = PairingStore(persistence: persistence)
         XCTAssertTrue(store2.isPaired(deviceId: "dev-persist", fingerprint: fp))
-        // Clean up.
-        _ = store2.removePairedDevice(deviceId: "dev-persist")
     }
 
     func testUnknownCertRejectedOutsidePairing() {
-        let store = PairingStore()
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
         let fp = "ab" + String(repeating: "c", count: 62)
         // Without adding to paired set, isPaired returns false → verify block rejects.
         XCTAssertFalse(store.isPaired(deviceId: "dev-1", fingerprint: fp))
@@ -135,7 +133,7 @@ final class TLSServerLoopbackTest: XCTestCase {
     func testPairingAllowsConnection() {
         // When pairing is active, the verify block accepts any client cert.
         // This is tested indirectly: the verify block returns `pairingActive || paired.contains(fp)`.
-        let store = PairingStore()
+        let store = PairingStore(persistence: InMemoryPairingPersistence())
         XCTAssertFalse(store.isPaired(deviceId: "any", fingerprint: "any"))
         store.addPairedDevice(deviceId: "dev-1", name: "Phone", platform: "android", fingerprint: "zz" + String(repeating: "a", count: 62))
         XCTAssertTrue(store.isPaired(deviceId: "dev-1", fingerprint: "zz" + String(repeating: "a", count: 62)))
@@ -152,7 +150,8 @@ private final class TestServerDelegate: TLSServer.Delegate {
 
     func server(_ server: TLSServer,
                 didReceiveSessionMessage text: String,
-                from deviceId: String) {
+                from deviceId: String,
+                remoteHost: String?) {
         // No-op for tests
     }
 }
