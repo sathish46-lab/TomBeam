@@ -7,6 +7,8 @@ struct MirroringWindowView: View {
     var onStop: () -> Void = {}
     @State private var controlsVisible = false
     @State private var showStats = false
+    @State private var hudVisible = true
+    @State private var hudHideTask: Task<Void, Never>? = nil
     @Environment(\.palette) private var palette
     @EnvironmentObject private var sessionHandler: MirroringSessionHandler
 
@@ -15,23 +17,12 @@ struct MirroringWindowView: View {
             background
             content
             if connectionLost {
-                VStack {
-                    Spacer()
-                    VStack(spacing: 12) {
-                        Image(systemName: "wifi.slash")
-                            .font(.system(size: 40))
-                            .foregroundStyle(palette.errorText)
-                        Text("Connection lost")
-                            .font(.headline)
-                            .foregroundStyle(palette.text)
-                        Text("The connection to your phone was lost. Start sharing again from your phone to reconnect.")
-                            .font(.subheadline)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                    .frame(maxWidth: 360)
-                    Spacer()
-                }
+                connectionLostOverlay
+            }
+            if isConnected {
+                floatingHUD
+                    .opacity(hudVisible ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.25), value: hudVisible)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -39,17 +30,18 @@ struct MirroringWindowView: View {
         .background(WindowAspectRatioLock(aspectRatio: activeAspectRatio))
         .overlay(alignment: .bottom) {
             if controlsVisible, isConnected {
-                VStack(spacing: 8) {
-                    controls
-                    PhaseNoticeView(text: "Available in Phase 2/3")
-                }
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                bottomControls
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .onHover { hovering in
+            if hovering { showHUD() }
             withAnimation(.easeInOut(duration: 0.15)) {
                 controlsVisible = hovering
             }
+        }
+        .onTapGesture {
+            showHUD()
         }
     }
 
@@ -68,6 +60,55 @@ struct MirroringWindowView: View {
     private var activeAspectRatio: CGFloat? {
         guard case .receiving(_, let aspectRatio, _, _) = state else { return nil }
         return aspectRatio
+    }
+
+    @ViewBuilder
+    private var floatingHUD: some View {
+        VStack(spacing: 0) {
+            HUDStatusPill()
+            HUDControlRow()
+            Spacer()
+        }
+        .padding(12)
+    }
+
+    @ViewBuilder
+    private var connectionLostOverlay: some View {
+        VStack {
+            Spacer()
+            VStack(spacing: 12) {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 40))
+                    .foregroundStyle(palette.errorText)
+                Text("Connection lost")
+                    .font(.headline)
+                    .foregroundStyle(palette.text)
+                Text("The connection to your phone was lost. Start sharing again from your phone to reconnect.")
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .frame(maxWidth: 360)
+            Spacer()
+        }
+    }
+
+    @ViewBuilder
+    private var bottomControls: some View {
+        VStack(spacing: 8) {
+            controlButton(title: "Stop", systemImage: "stop.fill") {
+                onStop()
+            }
+            controlButton(title: showStats ? "Hide stats" : "Stats", systemImage: "chart.bar.fill") {
+                showStats.toggle()
+            }
+        }
+        .padding(6)
+        .background(
+            Color(hex: 0x0B0D12).opacity(0.82),
+            in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
+        )
+        .padding(16)
     }
 
     @ViewBuilder
@@ -99,7 +140,7 @@ struct MirroringWindowView: View {
         case .receiving(let peerName, _, let framesPerSecond, let stats):
             ZStack {
                 Color.black
-                VideoRendererView()
+                MetalRendererView()
                     .id(sessionHandler.sessionGeneration)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if showStats {
@@ -126,31 +167,22 @@ struct MirroringWindowView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityLabel("Video from \(peerName)")
         case .lost(_):
-            // The lost overlay is shown in the ZStack above; this branch
-            // keeps the content area black so no stale frame is visible.
             Color.black
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private var controls: some View {
-        HStack(spacing: 6) {
-            controlButton(title: "Stop", systemImage: "stop.fill") {
-                onStop()
-            }
-            controlButton(title: "Fit", systemImage: "arrow.up.left.and.arrow.down.right") {
-                fitWindow()
-            }
-            controlButton(title: showStats ? "Hide stats" : "Stats", systemImage: "chart.bar.fill") {
-                showStats.toggle()
+    private func showHUD() {
+        hudHideTask?.cancel()
+        hudVisible = true
+        hudHideTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000) // 4 s
+            if !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    hudVisible = false
+                }
             }
         }
-        .padding(6)
-        .background(
-            Color(hex: 0x0B0D12).opacity(0.82),
-            in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
-        )
-        .padding(16)
     }
 
     private func controlButton(
@@ -179,21 +211,113 @@ struct MirroringWindowView: View {
     }
 }
 
-/// Renders decoded H.264 frames using AVSampleBufferDisplayLayer.
-struct VideoRendererView: NSViewRepresentable {
-    private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringSession")
+/// Status pill: mode, resolution, FPS, bitrate, RTT.
+private struct HUDStatusPill: View {
+    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+    @Environment(\.palette) private var palette
 
+    var body: some View {
+        HStack(spacing: 8) {
+            modeChip
+            resolutionChip
+            fpsChip
+            bitrateChip
+            rttChip
+        }
+        .font(.mirroringCaption.weight(.medium))
+        .foregroundStyle(Color(hex: 0xE8EBF2))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            Color(hex: 0x0B0D12).opacity(0.75),
+            in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
+        )
+    }
+
+    private var modeChip: some View {
+        Text(sessionHandler.connectionMode == .wifi ? "Wi-Fi" : "USB")
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color(hex: 0x35C48B).opacity(0.18), in: Capsule())
+    }
+
+    private var resolutionChip: some View {
+        Text("\(Int(sessionHandler.videoSize.width))×\(Int(sessionHandler.videoSize.height))")
+    }
+
+    private var fpsChip: some View {
+        Text("\(sessionHandler.framesPerSecond) fps")
+    }
+
+    private var bitrateChip: some View {
+        Text(String(format: "%.1f Mbps", sessionHandler.debugStats.bitrateMbps))
+    }
+
+    private var rttChip: some View {
+        Text("\(sessionHandler.debugStats.rttMs) ms")
+    }
+}
+
+/// Resolution + bitrate selectors that dispatch the 0x02 TCP control packet.
+private struct HUDControlRow: View {
+    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("Edge").font(.mirroringCaption).foregroundStyle(palette.textSecondary)
+            Picker("Resolution", selection: Binding(
+                get: { sessionHandler.preferredMaxEdge },
+                set: { value in
+                    sessionHandler.preferredMaxEdge = value
+                    sessionHandler.sendControl(maxEdge: value, bitrateMbps: sessionHandler.preferredBitrateMbps)
+                }
+            )) {
+                Text("Native").tag(0)
+                Text("720p").tag(720)
+                Text("900p").tag(900)
+                Text("1080p").tag(1080)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 260)
+
+            Text("Bitrate").font(.mirroringCaption).foregroundStyle(palette.textSecondary)
+            Picker("Bitrate", selection: Binding(
+                get: { sessionHandler.preferredBitrateMbps },
+                set: { value in
+                    sessionHandler.preferredBitrateMbps = value
+                    sessionHandler.sendControl(maxEdge: sessionHandler.preferredMaxEdge, bitrateMbps: value)
+                }
+            )) {
+                Text("6M").tag(6)
+                Text("8M").tag(8)
+                Text("12M").tag(12)
+                Text("16M").tag(16)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 180)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            Color(hex: 0x0B0D12).opacity(0.75),
+            in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
+        )
+    }
+}
+
+/// Renders decoded H.264 frames via Metal.
+struct MetalRendererView: NSViewRepresentable {
     @EnvironmentObject private var sessionHandler: MirroringSessionHandler
 
-    func makeNSView(context: Context) -> VideoDisplayView {
-        os_log("MirroringWindowView: VideoRendererView.makeNSView called", log: Self.log, type: .info)
-        let view = VideoDisplayView()
-        sessionHandler.setVideoRenderer(view)
+    func makeNSView(context: Context) -> MetalVideoDisplayView {
+        let view = MetalVideoDisplayView()
+        sessionHandler.setVideoSink(view)
         return view
     }
 
-    func updateNSView(_ nsView: VideoDisplayView, context: Context) {
-        // Frames are enqueued via sessionHandler.setVideoRenderer()
+    func updateNSView(_ nsView: MetalVideoDisplayView, context: Context) {
+        // Frames are enqueued via sessionHandler.setVideoSink().
     }
 }
 

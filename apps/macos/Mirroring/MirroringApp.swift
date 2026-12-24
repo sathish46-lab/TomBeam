@@ -10,7 +10,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     private static let testLog = OSLog(subsystem: "com.mirroring.macos", category: "TestState")
 
     var receiver: MirroringSessionReceiver?
-    weak var videoView: VideoDisplayView?
+    weak var videoSink: VideoSink?
 
     /// Callbacks for sending v2 signaling messages back to the phone via TLS.
     var onAnswer: ((SessionAnswer) -> Void)?
@@ -35,6 +35,12 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
 
     /// Video aspect ratio (width / height) of the remote stream, for window fit.
     @Published var videoAspectRatio: CGFloat = 9.0 / 16.0
+
+    /// Client-requested max edge (0 = Native), for the 0x02 control packet.
+    @Published var preferredMaxEdge: Int = 0
+
+    /// Client-requested bitrate in Mbps, for the 0x02 control packet.
+    @Published var preferredBitrateMbps: Int = 6
 
     /// Actual decoded video size (WxH) from frames, not packets. 0x0 when idle.
     var videoSize: CGSize = .zero
@@ -111,9 +117,14 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         stopConnectingTimeout()
     }
 
-    func setVideoRenderer(_ view: VideoDisplayView) {
-        videoView = view
-        receiver?.setVideoRenderer(view)
+    func setVideoSink(_ sink: VideoSink) {
+        videoSink = sink
+        receiver?.setVideoSink(sink)
+    }
+
+    /// Send a 0x02 control packet (maxEdge, bitrateMbps) to the Android encoder.
+    func sendControl(maxEdge: Int, bitrateMbps: Int) {
+        receiver?.sendControl(maxEdge: maxEdge, bitrateMbps: bitrateMbps)
     }
 
     /// Transition to receiving once the first frame is decoded and refresh size.
@@ -141,7 +152,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         stopConnectingTimeout()
         receiver?.stopAndWait()
         receiver = nil
-        videoView = nil
+        videoSink = nil
         hasReceivedFrame = false
         lastFrameTimeMs = 0
         framesPerSecond = 0
@@ -283,7 +294,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         stopConnectingTimeout()
         receiver?.stopAndWait()
         receiver = nil
-        videoView = nil
+        videoSink = nil
         hasReceivedFrame = false
         lastFrameTimeMs = 0
         framesPerSecond = 0

@@ -1,9 +1,10 @@
 import CoreMedia
+import CoreVideo
 import Foundation
 import os
 
-/// Handles one incoming Android -> Mac raw-media session.
-/// Owns the UDP receiver, VideoToolbox decoder and frame delivery to the display view.
+/// Handles one incoming Android -> Mac raw-media session over TCP.
+/// Owns the TCP receiver, VideoToolbox decoder and frame delivery to the Metal sink.
 final class MirroringSessionReceiver {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringSession")
 
@@ -11,10 +12,9 @@ final class MirroringSessionReceiver {
     private let queueKey = DispatchSpecificKey<Void>()
     private let statsLock = NSLock()
 
-    private var media: RawMediaReceiver?
+    private var media: TcpMediaReceiver?
     private var decoder: H264VideoDecoder?
-    private var videoView: VideoDisplayView?
-    private var latestSampleBuffer: CMSampleBuffer?
+    private var videoSink: VideoSink?
     private var sessionId: String?
     private var remoteSsrc: UInt32 = 0
 
@@ -39,15 +39,12 @@ final class MirroringSessionReceiver {
         queue.setSpecific(key: queueKey, value: ())
     }
 
-    func setVideoRenderer(_ view: VideoDisplayView?) {
+    func setVideoSink(_ sink: VideoSink?) {
         if Thread.isMainThread {
-            videoView = view
-            if let view, let latestSampleBuffer {
-                view.enqueue(latestSampleBuffer)
-            }
+            videoSink = sink
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.setVideoRenderer(view)
+                self?.videoSink = sink
             }
         }
     }
@@ -76,10 +73,10 @@ final class MirroringSessionReceiver {
         guard !stopped else { return }
         sessionId = offer.sessionId
         remoteSsrc = offer.security.ssrc
-        os_log("MirroringSessionReceiver: starting raw session=%{public}@ remote=%{public}@",
+        os_log("MirroringSessionReceiver: starting tcp session=%{public}@ remote=%{public}@",
                log: Self.log, type: .info, offer.sessionId, remoteHost ?? "unknown")
 
-        let newMedia = RawMediaReceiver()
+        let newMedia = TcpMediaReceiver()
         let newDecoder = H264VideoDecoder()
         media = newMedia
         decoder = newDecoder
@@ -97,20 +94,15 @@ final class MirroringSessionReceiver {
         newMedia.onKeyframeRequest = { [weak self] request in
             self?.onKeyframeRequest?(request)
         }
-        newMedia.onPacket = { [weak self] count in
-            guard let self else { return }
-            self.statsLock.lock()
-            self.totalBytes += Int64(count)
-            self.statsLock.unlock()
-        }
         newMedia.onRttUpdated = { [weak self] rtt in
             guard let self else { return }
             self.statsLock.lock()
             self.lastRttMs = rtt
             self.statsLock.unlock()
         }
-        newMedia.onVideoFrame = { frame in
-            newDecoder.decode(frame)
+        newMedia.onVideoFrame = { [weak self] frame in
+            guard let self else { return }
+            self.decoder?.decode(frame)
         }
 
         newDecoder.onDecodedFrame = { [weak self] sampleBuffer, size in
@@ -118,13 +110,20 @@ final class MirroringSessionReceiver {
             self.statsLock.lock()
             self.framesDecoded += 1
             self.statsLock.unlock()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.latestSampleBuffer = sampleBuffer
-                self.videoView?.enqueue(sampleBuffer)
+            // Extract the CVPixelBuffer and hand it to the Metal sink.
+            if let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
+                DispatchQueue.main.async { [weak self] in
+                    self?.videoSink?.enqueue(imageBuffer)
+                }
             }
             self.queue.async {
                 self.onDecodedFrame?(size)
+            }
+        }
+        newDecoder.onVideoSizeChanged = { [weak self] size in
+            DispatchQueue.main.async { [weak self] in
+                self?.onDecodedFrame?(size)
+                // aspect ratio is updated by the handler from decoded size
             }
         }
         newDecoder.onDecodeError = { [weak self] in
@@ -149,6 +148,11 @@ final class MirroringSessionReceiver {
                 reason: reason
             ))
         }
+    }
+
+    /// Send a 0x02 control packet (maxEdge, bitrateMbps) to Android.
+    func sendControl(maxEdge: Int, bitrateMbps: Int) {
+        media?.sendControl(maxEdge: maxEdge, bitrateMbps: bitrateMbps)
     }
 
     private func startStats() {
@@ -209,8 +213,7 @@ final class MirroringSessionReceiver {
         decoder?.stop()
         decoder = nil
         DispatchQueue.main.async { [weak self] in
-            self?.latestSampleBuffer = nil
-            self?.videoView?.clear()
+            self?.videoSink?.clear()
         }
         sessionId = nil
         onAnswer = nil

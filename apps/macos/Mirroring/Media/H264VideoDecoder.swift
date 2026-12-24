@@ -18,8 +18,8 @@ private func h264DecoderOutputCallback(
     decoder.handleDecoded(status: status, imageBuffer: imageBuffer, presentationTime: presentationTimeStamp)
 }
 
-/// Hardware H.264 decoder using VideoToolbox. Converts decoded images into
-/// CMSampleBuffers ready for AVSampleBufferDisplayLayer.
+/// Hardware H.264 decoder using VideoToolbox. Rebuilds the decompression session
+/// whenever new SPS/PPS parameter sets arrive, without dropping the TCP connection.
 final class H264VideoDecoder {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "H264Decoder")
 
@@ -32,8 +32,10 @@ final class H264VideoDecoder {
     private var stopped = false
     private var lastKeyframeRequestMs: Int64 = 0
     private var lastDecodeErrorMs: Int64 = 0
+    private var lastDisplayedSize: CGSize = .zero
 
     var onDecodedFrame: ((CMSampleBuffer, CGSize) -> Void)?
+    var onVideoSizeChanged: ((CGSize) -> Void)?   // new: MTKView resizes aspect ratio
     var onDecodeError: (() -> Void)?
 
     init() {
@@ -41,14 +43,18 @@ final class H264VideoDecoder {
     }
 
     func decode(_ frame: VideoFrame) {
-        queue.async { [weak self] in
-            self?.decodeOnQueue(frame)
-        }
+        queue.async { [weak self] in self?.decodeOnQueue(frame) }
     }
 
-    func reset() {
+    /// Force a session rebuild from the latest parameter sets (called on new SPS/PPS
+    /// after a client-side resize/quality change).
+    func reset(sps: [UInt8], pps: [UInt8]) {
         queue.async { [weak self] in
-            self?.teardownSession()
+            self?.sps = sps
+            self?.pps = pps
+            self?.formatDescription = nil
+            self?.session = nil
+            _ = self?.rebuildSession(sps: sps, pps: pps)
         }
     }
 
@@ -58,6 +64,7 @@ final class H264VideoDecoder {
             self.stopped = true
             self.teardownSession()
             self.onDecodedFrame = nil
+            self.onVideoSizeChanged = nil
             self.onDecodeError = nil
         }
     }
@@ -188,10 +195,17 @@ final class H264VideoDecoder {
         }
         formatDescription = newDescription
         session = newSession
+        let dims = CMVideoFormatDescriptionGetDimensions(newDescription)
+        let size = CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
         os_log("H264Decoder: VideoToolbox session ready %{public}dx%{public}d",
-               log: Self.log, type: .info,
-               CMVideoFormatDescriptionGetDimensions(newDescription).width,
-               CMVideoFormatDescriptionGetDimensions(newDescription).height)
+               log: Self.log, type: .info, dims.width, dims.height)
+        // Report size change on the main thread so the Metal view can refit.
+        if size != lastDisplayedSize {
+            lastDisplayedSize = size
+            DispatchQueue.main.async { [weak self] in
+                self?.onVideoSizeChanged?(size)
+            }
+        }
         return true
     }
 
@@ -295,7 +309,8 @@ final class H264VideoDecoder {
                 sampleBufferOut: &displayBuffer
             )
             guard sampleStatus == noErr, let displayBuffer else { return }
-            self.onDecodedFrame?(displayBuffer, CGSize(width: width, height: height))
+            let size = CGSize(width: width, height: height)
+            self.onDecodedFrame?(displayBuffer, size)
         }
     }
 

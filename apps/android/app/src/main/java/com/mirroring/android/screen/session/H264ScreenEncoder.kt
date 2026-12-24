@@ -10,7 +10,6 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,15 +18,14 @@ import android.util.Log
 import android.view.Display
 import android.view.WindowManager
 import com.mirroring.android.media.H264Nal
-import com.mirroring.android.media.MediaWire
 import java.util.concurrent.Executors
 
 class H264ScreenEncoder(
     private val context: Context,
     private val resultCode: Int,
     private val resultData: Intent,
-    private val bitrateBps: Int = 6_000_000,
-    private val fps: Int = 30,
+    private var bitrateBps: Int = 6_000_000,
+    private var fps: Int = 60, // requested: KEY_FRAME_RATE = 60
     private val onFrame: (List<ByteArray>, Long, Boolean) -> Unit,
     private val onError: (String) -> Unit,
     private val onStopped: () -> Unit,
@@ -40,6 +38,8 @@ class H264ScreenEncoder(
     private var displayManager: DisplayManager? = null
     private var displayListener: DisplayManager.DisplayListener? = null
     private var projectionCallback: MediaProjection.Callback? = null
+    @Volatile private var pendingEdge: Int = 0
+    @Volatile private var pendingBitrateBps: Int = 0
 
     private class CodecSession(
         val codec: MediaCodec,
@@ -74,6 +74,17 @@ class H264ScreenEncoder(
         width = (width / 2 * 2).coerceIn(16, 1920)
         height = (height / 2 * 2).coerceIn(16, 1920)
         return width to height
+    }
+
+    /// Scale current capture size to maxEdge preserving aspect ratio, rounded to 16.
+    fun computeTargetSize(maxEdge: Int): Pair<Int, Int> {
+        val (w, h) = currentCaptureSize()
+        val scale = if (maxEdge <= 0) 1f else maxEdge.toFloat() / maxOf(w, h).coerceAtLeast(1)
+        var nw = (w * scale).toInt()
+        var nh = (h * scale).toInt()
+        nw = (nw / 16 * 16).coerceAtLeast(16)
+        nh = (nh / 16 * 16).coerceAtLeast(16)
+        return nw to nh
     }
 
     fun start() {
@@ -114,19 +125,47 @@ class H264ScreenEncoder(
         registerDisplayListener()
     }
 
+    /// Live surface swap: stop old codec + VirtualDisplay, create a new codec with
+    /// updated dimensions/bitrate and a new VirtualDisplay over its input surface.
+    /// MediaProjection stays alive; no re-permission required.
+    fun resize(targetEdge: Int, bitrateBps: Int) {
+        controlExecutor.execute {
+            this.pendingEdge = targetEdge
+            this.pendingBitrateBps = bitrateBps
+            if (!running) return@execute
+            val current = session
+            current?.running = false
+            current?.thread?.interrupt()
+            stopCodecLocked()
+            session = null
+            try {
+                startCodecLocked()
+            } catch (e: Exception) {
+                Log.e(TAG, "Live resize failed: ${e.message}")
+                onError("The encoder could not resize.")
+            }
+        }
+    }
+
     private fun startCodecLocked() {
         if (!running) return
         val activeProjection = projection ?: return
         if (session != null) return
-        val (width, height) = currentCaptureSize()
+        val edge = pendingEdge
+        pendingEdge = 0
+        val br = if (pendingBitrateBps > 0) pendingBitrateBps else bitrateBps
+        pendingBitrateBps = 0
+        val (width, height) = if (edge > 0) computeTargetSize(edge) else currentCaptureSize()
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+            setInteger(MediaFormat.KEY_BIT_RATE, br)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 1 s IDR for low latency
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
             setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel4)
+            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) // requested: no B-frames
+            setInteger(MediaFormat.KEY_PRIORITY, 0)     // requested
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         try {
@@ -135,12 +174,19 @@ class H264ScreenEncoder(
             Log.w(TAG, "Encoder rejected baseline profile/level, retrying defaults: ${e.message}")
             val fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+                setInteger(MediaFormat.KEY_BIT_RATE, br)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             }
             codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        }
+        // Requested low-latency hint; MediaFormat.KEY_LATENCY is not a public constant,
+        // so use the codec-level low-latency parameter instead.
+        try {
+            codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_LOW_LATENCY, 1) })
+        } catch (e: Exception) {
+            Log.w(TAG, "Low-latency parameter not accepted: ${e.message}")
         }
         val inputSurface = codec.createInputSurface()
         codec.start()
@@ -149,7 +195,7 @@ class H264ScreenEncoder(
             "MirroringShare",
             width,
             height,
-            density,
+            density.toInt(),
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             inputSurface,
             null,
@@ -164,7 +210,7 @@ class H264ScreenEncoder(
         val newSession = CodecSession(codec, virtualDisplay, Thread({ encodeLoop(codec, width, height) }, "ScreenEncoder"), width, height)
         session = newSession
         newSession.thread.start()
-        Log.d(TAG, "Encoder started ${width}x${height}@${fps} bitrate=$bitrateBps")
+        Log.d(TAG, "Encoder started ${width}x${height}@${fps} bitrate=$br edge=$edge")
     }
 
     private fun encodeLoop(codec: MediaCodec, width: Int, height: Int) {
@@ -263,11 +309,12 @@ class H264ScreenEncoder(
                     if (width == current.width && height == current.height) return@execute
                     Log.i(TAG, "Display rotated -> restarting encoder at ${width}x${height}")
                     stopCodecLocked()
+                    session = null
                     try {
                         startCodecLocked()
                     } catch (e: Exception) {
-                        Log.e(TAG, "Encoder restart failed", e)
-                        onError("The screen encoder could not restart after rotation.")
+                        Log.e(TAG, "Encoder restart failed after rotation", e)
+                        onError("The encoder could not restart after rotation.")
                     }
                 }
             }

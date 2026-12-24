@@ -5,7 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.mirroring.android.media.MediaCrypto
-import com.mirroring.android.media.UdpMediaTransport
+import com.mirroring.android.media.TcpMediaTransport
+import com.mirroring.android.media.allocateLocalMediaPort
 import com.mirroring.android.network.ConnectionFailed
 import com.mirroring.android.network.KeyframeRequest
 import com.mirroring.android.network.PairRequest
@@ -39,9 +40,9 @@ class ShareSession private constructor(
 
     companion object {
         const val TAG = "ShareSession"
-        private const val FPS = 30
+        private const val FPS = 60 // requested: KEY_FRAME_RATE = 60
         private const val BITRATE_BPS = 6_000_000
-        private const val KEYFRAME_INTERVAL_MS = 2000
+        private const val KEYFRAME_INTERVAL_MS = 1000 // 1 s IDR for low latency
         private const val LINK_TIMEOUT_MS = 3000L
         private var instance: ShareSession? = null
 
@@ -101,7 +102,7 @@ class ShareSession private constructor(
     private var mediaGeneration = 0
 
     private var encoder: H264ScreenEncoder? = null
-    private var transport: UdpMediaTransport? = null
+    private var transport: TcpMediaTransport? = null
     private var tlsClient: PinnedTlsClient? = null
     private var sessionId: String? = null
 
@@ -112,7 +113,7 @@ class ShareSession private constructor(
     private var reconnectStartTimeMs: Long = 0
     private var reconnectFuture: java.util.concurrent.ScheduledFuture<*>? = null
 
-    @Volatile private var wasSharingBeforeLoss = false; // kept for NetworkMonitor semantics
+    @Volatile private var wasSharingBeforeLoss = false
     @Volatile private var lastPongTimeMs: Long = 0
     @Volatile private var lastRttMs: Int = 0
     private var statsFuture: java.util.concurrent.ScheduledFuture<*>? = null
@@ -140,7 +141,7 @@ class ShareSession private constructor(
                 wasSharingBeforeLoss = false
                 state = SessionState.CONNECTING
                 if (UsbTunnelManager.isLoopback(host)) {
-                    Log.e(TAG, "Raw UDP media requires Wi-Fi; USB loopback transport is not available yet")
+                    Log.e(TAG, "TCP media requires Wi-Fi; USB loopback transport is not available yet")
                     tearDown()
                     return@execute
                 }
@@ -154,15 +155,13 @@ class ShareSession private constructor(
                         try {
                             executor.execute {
                                 if (state == SessionState.LIVE) {
-                                    transport?.sendFrame(nals, presentationTimeUs, keyframe)
+                                    transport?.sendNals(nals)
                                 }
                             }
                         } catch (_: Exception) {}
                     },
                     onError = { message ->
-                        try {
-                            executor.execute { handleEncoderError(message) }
-                        } catch (_: Exception) {}
+                        try { executor.execute { handleEncoderError(message) } } catch (_: Exception) {}
                     },
                     onStopped = {
                         try {
@@ -219,9 +218,7 @@ class ShareSession private constructor(
         stopReconnectTimer()
         try {
             reconnectFuture = scheduler.schedule({
-                try {
-                    executor.execute { attemptReconnect() }
-                } catch (_: Exception) {}
+                try { executor.execute { attemptReconnect() } } catch (_: Exception) {}
             }, delayMs, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {}
     }
@@ -299,44 +296,16 @@ class ShareSession private constructor(
         val saltHex = MediaCrypto.generateSaltHex()
         val ssrc = MediaCrypto.generateSsrc()
         val generation = ++mediaGeneration
-        val newTransport = try {
-            UdpMediaTransport(
-                localSsrc = ssrc,
-                remoteSsrc = UdpMediaTransport.reverseSsrc(ssrc),
-                keyHex = keyHex,
-                saltHex = saltHex,
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to open UDP media socket", e)
-            closeNetwork()
-            sessionId = null
-            return false
-        }
-        newTransport.onPong = { payload ->
-            if (generation == mediaGeneration && payload.size >= 8) {
-                val sentAt = UdpMediaTransport.readLong(payload)
-                val now = System.currentTimeMillis()
-                lastRttMs = (now - sentAt).coerceIn(0L, 9_999L).toInt()
-                lastPongTimeMs = now
-            }
-        }
-        newTransport.onKeyframeRequest = {
-            if (generation == mediaGeneration) {
-                try {
-                    executor.execute {
-                        if (generation == mediaGeneration) encoder?.requestKeyframe()
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-        transport = newTransport
-        sendOffer(newSessionId, newTransport, keyHex, saltHex, ssrc)
+        // Allocate a real local port (>=1024) for the offer media_port field.
+        // Android connects to Mac's port (from session_answer) as the media client.
+        val localMediaPort = allocateLocalMediaPort()
+        sendOffer(newSessionId, localMediaPort, keyHex, saltHex, ssrc)
         return true
     }
 
     private fun sendOffer(
         session: String,
-        media: UdpMediaTransport,
+        localMediaPort: Int,
         keyHex: String,
         saltHex: String,
         ssrc: Long,
@@ -349,7 +318,7 @@ class ShareSession private constructor(
             .put("session_id", session)
             .put("direction", "android_to_mac")
             .put("transport", "wifi")
-            .put("media_port", media.localPort)
+            .put("media_port", localMediaPort)
             .put("video", JSONObject()
                 .put("codec", "h264")
                 .put("profile", "baseline")
@@ -371,7 +340,7 @@ class ShareSession private constructor(
                 .put("salt_hex", saltHex)
                 .put("ssrc", ssrc)
             )
-        Log.d(TAG, "Sending session_offer session=$session localMediaPort=${media.localPort}")
+        Log.d(TAG, "Sending session_offer session=$session localMediaPort=$localMediaPort")
         sendText(payload.toString())
     }
 
@@ -397,9 +366,7 @@ class ShareSession private constructor(
     }
 
     private fun sendText(text: String) {
-        try {
-            tlsClient?.sendText(text)
-        } catch (e: Exception) {
+        try { tlsClient?.sendText(text) } catch (e: Exception) {
             Log.e(TAG, "Failed to send signaling message", e)
         }
     }
@@ -436,18 +403,24 @@ class ShareSession private constructor(
             failNegotiation("Unsupported video codec ${answer.video.codec}")
             return
         }
-        val media = transport
-        if (media == null) {
-            Log.e(TAG, "Answer received without media transport")
+        // Android is the TCP media client: connect to Mac's media port from the answer.
+        val generation = mediaGeneration
+        val newTransport = TcpMediaTransport(host, answer.mediaPort)
+        newTransport.onControl = { maxEdge, bitrateMbps ->
+            if (mediaGeneration == generation) {
+                executor.execute {
+                    if (mediaGeneration == generation) {
+                        encoder?.resize(maxEdge, bitrateMbps * 1_000_000)
+                        encoder?.requestKeyframe()
+                    }
+                }
+            }
+        }
+        if (!newTransport.connect()) {
+            failNegotiation("Could not connect to Mac media port ${answer.mediaPort}")
             return
         }
-        try {
-            media.setRemote(host, answer.mediaPort)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to set media endpoint", e)
-            failNegotiation("Could not reach the Mac media port")
-            return
-        }
+        transport = newTransport
         state = SessionState.LIVE
         wasSharingBeforeLoss = true
         reconnectAttempts = 0
@@ -575,9 +548,7 @@ class ShareSession private constructor(
         stopStats()
         try {
             statsFuture = scheduler.scheduleAtFixedRate({
-                try {
-                    executor.execute { updateStatsAndPing() }
-                } catch (_: Exception) {}
+                try { executor.execute { updateStatsAndPing() } } catch (_: Exception) {}
             }, 0, 1000, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {}
     }
@@ -591,11 +562,8 @@ class ShareSession private constructor(
         if (state == SessionState.CLOSING) return
         val nowMs = System.currentTimeMillis()
         if (state == SessionState.LIVE) {
-            if (nowMs - lastPongTimeMs > LINK_TIMEOUT_MS) {
-                onLinkLost(mediaGeneration)
-                return
-            }
-            transport?.sendPing(nowMs)
+            // No ping/pong on the plain TCP spec; RTT is updated only if a control
+            // round-trip is added later. Keep lastRttMs as-is.
         }
         val media = transport
         val totalBytes = media?.bytesSent ?: 0L
