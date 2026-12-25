@@ -40,6 +40,7 @@ final class TcpMediaReceiver {
     var onVideoFrame: ((VideoFrame) -> Void)?
     var onVideoBytes: ((Int) -> Void)?
     var onRttUpdated: ((Int) -> Void)?
+    var onHeartbeat: (() -> Void)?
 
     init(
         expectedPeerFingerprint: String,
@@ -392,6 +393,7 @@ final class TcpMediaReceiver {
                 ))
             case 0x03: // ping from Android — echo back as pong
                 _sendPong(payload: payload)
+                onHeartbeat?()
             case 0x04: // pong from Android — measure RTT
                 if payload.count >= 8 {
                     let sentAt = Self.readI64(payload)
@@ -421,8 +423,8 @@ final class TcpMediaReceiver {
 
     private func isKeyframe(nal: [UInt8]) -> Bool {
         guard nal.count > 0 else { return false }
-        let nalType = (nal[0] >> 1) & 0x1F
-        return nalType == 5 // IDR
+        let nalType = nal[0] & 0x1F
+        return nalType == 5 // H.264 IDR
     }
 
     private func _sendControl(maxEdge: Int, bitrateMbps: Int) {
@@ -471,6 +473,7 @@ final class TcpMediaReceiver {
         onVideoFrame = nil
         onVideoBytes = nil
         onRttUpdated = nil
+        onHeartbeat = nil
     }
 
     private static func generateToken(minLength: Int) -> String? {

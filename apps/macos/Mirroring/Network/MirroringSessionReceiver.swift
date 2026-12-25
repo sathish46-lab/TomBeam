@@ -16,6 +16,7 @@ final class MirroringSessionReceiver {
     private var decoder: H264VideoDecoder?
     private var videoSink: VideoSink?
     private var sessionId: String?
+    private var peerFingerprint: String?
     private var remoteSsrc: UInt32 = 0
 
     private var statsTimer: DispatchSourceTimer?
@@ -34,6 +35,7 @@ final class MirroringSessionReceiver {
     var onStats: ((Int, Double, Int, Int) -> Void)?
     var onDecodedFrame: ((CGSize) -> Void)?
     var onConnectionFailed: ((String, String, String) -> Void)?
+    var onHeartbeat: (() -> Void)?
 
     init() {
         queue.setSpecific(key: queueKey, value: ())
@@ -49,9 +51,9 @@ final class MirroringSessionReceiver {
         }
     }
 
-    func start(offer: SessionOffer, remoteHost: String?) {
+    func start(offer: SessionOffer, remoteHost: String?, peerFingerprint: String) {
         queue.async { [weak self] in
-            self?._start(offer: offer, remoteHost: remoteHost)
+            self?._start(offer: offer, remoteHost: remoteHost, peerFingerprint: peerFingerprint)
         }
     }
 
@@ -69,14 +71,15 @@ final class MirroringSessionReceiver {
         queue.sync { _stop() }
     }
 
-    private func _start(offer: SessionOffer, remoteHost: String?) {
+    private func _start(offer: SessionOffer, remoteHost: String?, peerFingerprint: String) {
         guard !stopped else { return }
         sessionId = offer.sessionId
+        self.peerFingerprint = peerFingerprint
         remoteSsrc = offer.security.ssrc
         os_log("MirroringSessionReceiver: starting tcp session=%{public}@ remote=%{public}@",
                log: Self.log, type: .info, offer.sessionId, remoteHost ?? "unknown")
 
-        let newMedia = TcpMediaReceiver()
+        let newMedia = TcpMediaReceiver(expectedPeerFingerprint: peerFingerprint)
         let newDecoder = H264VideoDecoder()
         media = newMedia
         decoder = newDecoder
@@ -98,6 +101,15 @@ final class MirroringSessionReceiver {
             guard let self else { return }
             self.statsLock.lock()
             self.lastRttMs = rtt
+            self.statsLock.unlock()
+        }
+        newMedia.onHeartbeat = { [weak self] in
+            self?.onHeartbeat?()
+        }
+        newMedia.onVideoBytes = { [weak self] byteCount in
+            guard let self else { return }
+            self.statsLock.lock()
+            self.totalBytes += Int64(byteCount)
             self.statsLock.unlock()
         }
         newMedia.onVideoFrame = { [weak self] frame in
@@ -130,8 +142,8 @@ final class MirroringSessionReceiver {
             self?.requestKeyframe(reason: "decode_error")
         }
 
-        newMedia.start(offer: offer)
         startStats()
+        newMedia.start(offer: offer)
     }
 
     private func requestKeyframe(reason: String) {
@@ -216,11 +228,13 @@ final class MirroringSessionReceiver {
             self?.videoSink?.clear()
         }
         sessionId = nil
+        peerFingerprint = nil
         onAnswer = nil
         onKeyframeRequest = nil
         onStats = nil
         onDecodedFrame = nil
         onConnectionFailed = nil
+        onHeartbeat = nil
         os_log("MirroringSessionReceiver: session stopped", log: Self.log, type: .info)
     }
 

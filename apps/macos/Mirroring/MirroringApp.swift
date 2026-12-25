@@ -276,6 +276,11 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
                 self?.markFrameReceived(size: size)
             }
         }
+        created.onHeartbeat = { [weak self] in
+            DispatchQueue.main.async {
+                self?.lastFrameTimeMs = Int64(Date().timeIntervalSince1970 * 1000)
+            }
+        }
         return created
     }
 
