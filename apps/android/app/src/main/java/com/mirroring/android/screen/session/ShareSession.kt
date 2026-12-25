@@ -31,16 +31,18 @@ class ShareSession private constructor(
     private val pinnedFingerprintSha256: String,
     private val keyManagers: Array<KeyManager>,
     private var host: String,
+    private var mediaHost: String,
     private var port: Int,
     private val macDeviceId: String,
     private val myDeviceId: String,
     private val myDeviceName: String,
     private val onStats: ((DebugStats) -> Unit)? = null,
+    private val onError: ((ShareErrorKind, String?) -> Unit)? = null,
 ) {
 
     companion object {
         const val TAG = "ShareSession"
-        private const val FPS = 60 // requested: KEY_FRAME_RATE = 60
+        private const val FPS = 30
         private const val BITRATE_BPS = 6_000_000
         private const val KEYFRAME_INTERVAL_MS = 1000 // 1 s IDR for low latency
         private const val LINK_TIMEOUT_MS = 3000L
@@ -53,18 +55,20 @@ class ShareSession private constructor(
             pinnedFingerprintSha256: String,
             keyManagers: Array<KeyManager>,
             host: String,
+            mediaHost: String,
             port: Int,
             macDeviceId: String,
             myDeviceId: String,
             myDeviceName: String,
             onStopped: (() -> Unit)?,
             onStats: ((DebugStats) -> Unit)? = null,
+            onError: ((ShareErrorKind, String?) -> Unit)? = null,
         ) {
             stopExisting()
             instance = ShareSession(
                 context, pinnedFingerprintSha256, keyManagers,
-                host, port, macDeviceId, myDeviceId, myDeviceName,
-                onStats,
+                host, mediaHost, port, macDeviceId, myDeviceId, myDeviceName,
+                onStats, onError,
             )
             instance!!.start(resultCode, resultData, onStopped)
         }
@@ -131,8 +135,9 @@ class ShareSession private constructor(
         onStopped: (() -> Unit)?,
     ) {
         this.onStopped = onStopped
-        Log.d(TAG, "start() thread=${Thread.currentThread().name}")
+        Log.d(TAG, "start() thread=${Thread.currentThread().name} host=$host mediaHost=$mediaHost port=$port")
         executor.execute {
+            Log.d(TAG, "ShareSession executor started")
             try {
                 if (state == SessionState.CLOSING) {
                     Log.w(TAG, "start() ignored — session is closing")
@@ -142,6 +147,8 @@ class ShareSession private constructor(
                 state = SessionState.CONNECTING
                 if (UsbTunnelManager.isLoopback(host)) {
                     Log.e(TAG, "TCP media requires Wi-Fi; USB loopback transport is not available yet")
+                    state = SessionState.CLOSING
+                    reportError(ShareErrorKind.ConnectionFailed, "USB media transport is not available yet")
                     tearDown()
                     return@execute
                 }
@@ -177,14 +184,20 @@ class ShareSession private constructor(
                 )
                 encoder = capture
                 capture.start()
+                Log.d(TAG, "capture.start() done, calling beginSession()")
                 if (!beginSession()) {
+                    Log.e(TAG, "beginSession() returned false — tearing down")
+                    state = SessionState.CLOSING
                     tearDown()
                     return@execute
                 }
+                Log.d(TAG, "beginSession() succeeded")
                 startStats()
                 Log.d(TAG, "start() complete — state=CONNECTING thread=${Thread.currentThread().name}")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start share session", e)
+                state = SessionState.CLOSING
+                reportError(ShareErrorKind.ConnectionFailed, e.javaClass.simpleName)
                 tearDown()
             }
         }
@@ -210,6 +223,7 @@ class ShareSession private constructor(
         if (state == SessionState.CLOSING || state == SessionState.IDLE) return
         Log.e(TAG, "Encoder error: $message")
         state = SessionState.CLOSING
+        reportError(ShareErrorKind.ConnectionFailed, message)
         sendSessionStopped("error")
         tearDown()
     }
@@ -288,26 +302,23 @@ class ShareSession private constructor(
     private fun beginSession(): Boolean {
         val newSessionId = UUID.randomUUID().toString().replace("-", "").take(16)
         sessionId = newSessionId
+        Log.d(TAG, "beginSession: host=$host mediaHost=$mediaHost port=$port")
         if (!connectTls()) {
             sessionId = null
             return false
         }
-        val keyHex = MediaCrypto.generateKeyHex()
-        val saltHex = MediaCrypto.generateSaltHex()
         val ssrc = MediaCrypto.generateSsrc()
-        val generation = ++mediaGeneration
+        mediaGeneration++
         // Allocate a real local port (>=1024) for the offer media_port field.
         // Android connects to Mac's port (from session_answer) as the media client.
         val localMediaPort = allocateLocalMediaPort()
-        sendOffer(newSessionId, localMediaPort, keyHex, saltHex, ssrc)
+        sendOffer(newSessionId, localMediaPort, ssrc)
         return true
     }
 
     private fun sendOffer(
         session: String,
         localMediaPort: Int,
-        keyHex: String,
-        saltHex: String,
         ssrc: Long,
     ) {
         val (width, height) = H264ScreenEncoder.currentDisplaySize(context)
@@ -336,8 +347,6 @@ class ShareSession private constructor(
                 .put("bitrate_bps", 128_000)
             )
             .put("security", JSONObject()
-                .put("key_hex", keyHex)
-                .put("salt_hex", saltHex)
                 .put("ssrc", ssrc)
             )
         Log.d(TAG, "Sending session_offer session=$session localMediaPort=$localMediaPort")
@@ -404,8 +413,39 @@ class ShareSession private constructor(
             return
         }
         // Android is the TCP media client: connect to Mac's media port from the answer.
+        // Use mediaHost (Mac LAN IP), not host (signaling host which may be 127.0.0.1 via USB).
         val generation = mediaGeneration
-        val newTransport = TcpMediaTransport(host, answer.mediaPort)
+        if (mediaHost.isEmpty()) {
+            failNegotiation("No Wi-Fi media host available — USB media transport is not supported")
+            return
+        }
+        Log.d(TAG, "Media connect to mediaHost=$mediaHost port=${answer.mediaPort}")
+        val newTransport = TcpMediaTransport(
+            host = mediaHost,
+            port = answer.mediaPort,
+            pinnedFingerprintSha256 = pinnedFingerprintSha256,
+            keyManagers = keyManagers,
+            sessionId = answer.sessionId,
+            token = answer.security.token,
+        )
+        newTransport.onStaleFrameDropped = {
+            if (mediaGeneration == generation) {
+                try {
+                    executor.execute {
+                        if (mediaGeneration == generation) encoder?.requestKeyframe()
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+        newTransport.onPong = { payload ->
+            if (generation == mediaGeneration && payload.size >= 8) {
+                val sentAt = TcpMediaTransport.readLong(payload, 0)
+                val now = System.currentTimeMillis()
+                lastRttMs = (now - sentAt).coerceIn(0L, 9_999L).toInt()
+                lastPongTimeMs = now
+                Log.d(TAG, "Pong received RTT=$lastRttMs ms now=$now")
+            }
+        }
         newTransport.onControl = { maxEdge, bitrateMbps ->
             if (mediaGeneration == generation) {
                 executor.execute {
@@ -438,6 +478,7 @@ class ShareSession private constructor(
         val session = sessionId ?: return
         if (state == SessionState.CLOSING) return
         state = SessionState.CLOSING
+        reportError(ShareErrorKind.ConnectionFailed, message)
         val payload = JSONObject()
             .put("type", "connection_failed")
             .put("version", ProtocolParser.VERSION)
@@ -476,7 +517,21 @@ class ShareSession private constructor(
         wasSharingBeforeLoss = false
         if (state == SessionState.CLOSING) return
         state = SessionState.CLOSING
+        reportError(ShareErrorClassifier.fromConnectionFailed(failed.code), failed.message)
         tearDown()
+    }
+
+    private fun handleSignalingClosed() {
+        if (state != SessionState.CONNECTING) return
+        Log.e(TAG, "Mac closed the signaling connection before the session was live")
+        state = SessionState.CLOSING
+        reportError(ShareErrorClassifier.fromSignalingClosed(), "Mac closed the signaling connection")
+        tearDown()
+    }
+
+    private fun reportError(kind: ShareErrorKind, detail: String?) {
+        Log.e(TAG, "Share error kind=$kind detail=${detail ?: "none"}")
+        try { onError?.invoke(kind, detail) } catch (_: Exception) {}
     }
 
     private fun closeNetwork() {
@@ -522,12 +577,16 @@ class ShareSession private constructor(
     }
 
     private fun connectTls(): Boolean {
+        Log.d(TAG, "connectTls() called host=$host port=$port")
         val client = PinnedTlsClient.createWithClientCert(
             pinnedFingerprintSha256.takeIf { it.isNotBlank() },
             keyManagers,
         )
         tlsClient = client
         client.setReceiveCallback { text -> onSignalingMessage(text) }
+        client.setClosedCallback {
+            try { executor.execute { handleSignalingClosed() } } catch (_: Exception) {}
+        }
         return try {
             Log.d(TAG, "TLS connecting to $host:$port thread=${Thread.currentThread().name}")
             client.connect(host, port)
@@ -535,6 +594,14 @@ class ShareSession private constructor(
             true
         } catch (e: Exception) {
             Log.e(TAG, "TLS connect failed", e)
+            if (!wasSharingBeforeLoss) {
+                val kind = ShareErrorClassifier.fromTlsConnectFailure(
+                    pinnedFingerprintSha256.takeIf { it.isNotBlank() },
+                    client.observedServerFingerprint,
+                    e,
+                )
+                reportError(kind, e.javaClass.simpleName)
+            }
             try { client.stopReceiving() } catch (_: Exception) {}
             try { client.close() } catch (_: Exception) {}
             tlsClient = null
@@ -562,8 +629,12 @@ class ShareSession private constructor(
         if (state == SessionState.CLOSING) return
         val nowMs = System.currentTimeMillis()
         if (state == SessionState.LIVE) {
-            // No ping/pong on the plain TCP spec; RTT is updated only if a control
-            // round-trip is added later. Keep lastRttMs as-is.
+            val sent = transport?.sendPing(nowMs) ?: false
+            Log.d(TAG, "Ping check: sent=$sent now=$nowMs lastPong=$lastPongTimeMs diff=${nowMs - lastPongTimeMs} timeout=$LINK_TIMEOUT_MS state=$state")
+            if (nowMs - lastPongTimeMs > LINK_TIMEOUT_MS) {
+                onLinkLost(mediaGeneration)
+                return
+            }
         }
         val media = transport
         val totalBytes = media?.bytesSent ?: 0L

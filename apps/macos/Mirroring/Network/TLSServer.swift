@@ -33,6 +33,9 @@ final class TLSServer {
 
     weak var delegate: Delegate?
 
+    /// Internal test hook: receives the same public rejection lines sent to os_log.
+    var rejectionLogSink: ((String) -> Void)?
+
     /// Fixed port the signaling server listens on. A fixed port is required so
     /// `adb reverse tcp:<port> tcp:<port>` can tunnel an Android device over USB
     /// to `127.0.0.1:<port>` on this Mac without needing Wi-Fi discovery first.
@@ -64,6 +67,15 @@ final class TLSServer {
         pairingLock.unlock()
     }
 
+    private func logRejection(_ reason: TLSServerRejectionReason,
+                              fingerprint: String?,
+                              detail: String? = nil,
+                              type: OSLogType = .info) {
+        let line = TLSServerRejectionLog.line(reason: reason, fingerprint: fingerprint, detail: detail)
+        os_log("%{public}@", log: Self.log, type: type, line)
+        rejectionLogSink?(line)
+    }
+
     func start(on port: Int, identity: SecIdentity, macDeviceId: String) throws {
         os_log("TLSServer: start called on port %{public}d", log: Self.log, type: .info, port)
         guard let local = sec_identity_create(identity) else {
@@ -79,11 +91,19 @@ final class TLSServer {
         sec_protocol_options_set_peer_authentication_required(sec, true)
         sec_protocol_options_set_verify_block(sec, { [weak self] _, trust, complete in
             let ref = sec_trust_copy_ref(trust).takeRetainedValue()
-            guard let self,
-                  let chain = SecTrustCopyCertificateChain(ref) as? [SecCertificate],
-                  let leaf = chain.first else { return complete(false) }
+            guard let self else { return complete(false) }
+            guard let chain = SecTrustCopyCertificateChain(ref) as? [SecCertificate],
+                  let leaf = chain.first else {
+                self.logRejection(.noCertificate, fingerprint: nil, type: .error)
+                return complete(false)
+            }
             // Unknown certificates only get in while a pairing code is active.
-            complete(self.isPairingActive || self.paired.contains(Self.fingerprint(leaf)))
+            let fingerprint = Self.fingerprint(leaf)
+            let accepted = self.isPairingActive || self.paired.contains(fingerprint)
+            if !accepted {
+                self.logRejection(.unpaired, fingerprint: fingerprint)
+            }
+            complete(accepted)
         }, queue)
 
         let webSocket = NWProtocolWebSocket.Options()
@@ -185,10 +205,15 @@ final class TLSServer {
             guard let self, let connection else { return }
             switch state {
             case .ready:
-                guard let print = self.peerFingerprint(connection) else { return connection.cancel() }
+                guard let print = self.peerFingerprint(connection) else {
+                    self.logRejection(.peerFingerprintMissing, fingerprint: nil, type: .error)
+                    return connection.cancel()
+                }
                 self.connections[id] = (connection, print)
                 self.receive(on: connection, fingerprint: print)
-            case .failed:
+            case .failed(let error):
+                self.logRejection(.connectionFailed, fingerprint: self.peerFingerprint(connection),
+                                  detail: String(describing: error), type: .error)
                 connection.cancel()
             case .cancelled:
                 self.connections[id] = nil
@@ -204,24 +229,48 @@ final class TLSServer {
             guard let self, let connection else { return }
             let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
                 as? NWProtocolWebSocket.Metadata
-            guard error == nil, meta?.opcode == .text, let data,
-                  let text = String(data: data, encoding: .utf8),
-                  let message = try? SignalingParser.parse(text) else {
+            if let error {
+                self.logRejection(.receiveFailed, fingerprint: fingerprint,
+                                  detail: String(describing: error), type: .error)
                 return connection.cancel()
+            }
+            guard meta?.opcode == .text else {
+                self.logRejection(.nonTextFrame, fingerprint: fingerprint,
+                                  detail: "opcode=\(String(describing: meta?.opcode))")
+                return connection.cancel()
+            }
+            guard let data, let text = String(data: data, encoding: .utf8) else {
+                self.logRejection(.invalidText, fingerprint: fingerprint, type: .error)
+                return connection.cancel()
+            }
+            let message: SignalingMessage
+            do {
+                message = try SignalingParser.parse(text)
+            } catch {
+                self.logRejection(.parseFailed, fingerprint: fingerprint,
+                                  detail: String(describing: error), type: .error)
+                if let sessionId = Self.extractSessionId(from: text) {
+                    self.sendConnectionFailed(on: connection,
+                                              sessionId: sessionId,
+                                              code: "protocol_error",
+                                              message: "Mac rejected the session request.",
+                                              closeAfter: true)
+                } else {
+                    connection.cancel()
+                }
+                return
             }
             switch message {
             case .pairRequest(let request):
                 // Pairing only allowed while a pairing code is active.
                 guard self.isPairingActive else {
-                    os_log("MirroringPair: pairRequest rejected - no active pairing code",
-                           log: Self.log, type: .info)
+                    self.logRejection(.pairNoActiveCode, fingerprint: fingerprint)
                     return connection.cancel()
                 }
                 guard PairingViewModel.isValidDeviceIdentity(deviceId: request.deviceId,
                                                              fingerprint: fingerprint),
                       request.deviceCertFingerprint.caseInsensitiveCompare(fingerprint) == .orderedSame else {
-                    os_log("MirroringPair: pairRequest rejected - identity does not match TLS certificate",
-                           log: Self.log, type: .error)
+                    self.logRejection(.pairIdentityMismatch, fingerprint: fingerprint, type: .error)
                     return connection.cancel()
                 }
                 os_log("MirroringPair: pairRequest received", log: Self.log, type: .info)
@@ -234,15 +283,87 @@ final class TLSServer {
             case .sessionOffer, .sessionAnswer, .keyframeRequest, .sessionStarted, .sessionStopped, .connectionFailed:
                 // Session messages only from paired clients.
                 guard self.paired.contains(fingerprint) else {
-                    return connection.cancel()
+                    self.logRejection(.unpairedSession, fingerprint: fingerprint, type: .error)
+                    if let sessionId = Self.sessionId(of: message) {
+                        self.sendConnectionFailed(on: connection,
+                                                  sessionId: sessionId,
+                                                  code: "unpaired_device",
+                                                  message: "Mac does not recognise this phone. Pair again.",
+                                                  closeAfter: true)
+                    } else {
+                        connection.cancel()
+                    }
+                    return
                 }
                 self.delegate?.server(self, didReceiveSessionMessage: text,
                                       from: fingerprint, remoteHost: self.remoteHost(of: connection))
             default:
+                self.logRejection(.unexpectedMessage, fingerprint: fingerprint,
+                                  detail: Self.messageKind(of: message))
                 return connection.cancel()
             }
             self.receive(on: connection, fingerprint: fingerprint)
         }
+    }
+
+    private static func extractSessionId(from text: String) -> String? {
+        guard let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sessionId = object["session_id"] as? String,
+              sessionId.range(of: "^[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil else {
+            return nil
+        }
+        return sessionId
+    }
+
+    private static func sessionId(of message: SignalingMessage) -> String? {
+        switch message {
+        case .sessionOffer(let offer): return offer.sessionId
+        case .sessionAnswer(let answer): return answer.sessionId
+        case .keyframeRequest(let request): return request.sessionId
+        case .sessionStarted(let started): return started.sessionId
+        case .sessionStopped(let stopped): return stopped.sessionId
+        case .connectionFailed(let failed): return failed.sessionId
+        case .pairRequest, .pairResult: return nil
+        }
+    }
+
+    private static func messageKind(of message: SignalingMessage) -> String {
+        switch message {
+        case .pairRequest: return "pair_request"
+        case .pairResult: return "pair_result"
+        case .sessionOffer: return "session_offer"
+        case .sessionAnswer: return "session_answer"
+        case .keyframeRequest: return "keyframe_request"
+        case .sessionStarted: return "session_started"
+        case .sessionStopped: return "session_stopped"
+        case .connectionFailed: return "connection_failed"
+        }
+    }
+
+    private func sendConnectionFailed(on connection: NWConnection,
+                                      sessionId: String,
+                                      code: String,
+                                      message: String,
+                                      closeAfter: Bool) {
+        let failure = ConnectionFailed(
+            version: SignalingParser.version,
+            deviceId: macDeviceId,
+            sessionId: sessionId,
+            code: code,
+            message: message
+        )
+        guard let text = SignalingEncoder.encode(failure),
+              let data = text.data(using: .utf8) else {
+            connection.cancel()
+            return
+        }
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "connection_failed", metadata: [meta])
+        connection.send(content: data, contentContext: context, isComplete: true,
+                        completion: .contentProcessed { _ in
+            if closeAfter { connection.cancel() }
+        })
     }
 
     private func remoteHost(of connection: NWConnection) -> String? {
@@ -252,20 +373,24 @@ final class TLSServer {
 
     private func handle(_ payload: PairRequestPayload, on connection: NWConnection) {
         DispatchQueue.main.async {
-            guard let delegate = self.delegate else { return connection.cancel() }
+            guard let delegate = self.delegate else {
+                self.logRejection(.delegateMissing, fingerprint: payload.deviceCertFingerprint, type: .error)
+                return connection.cancel()
+            }
             delegate.server(self, didReceivePairRequest: payload) { success, reason in
                 self.queue.async {
                     if success {
                         self.paired.insert(payload.deviceCertFingerprint.lowercased())
                         self.setPairingActive(false)
                     }
-                    self.reply(to: connection, success: success, reason: reason)
+                    self.reply(to: connection, success: success, reason: reason,
+                               fingerprint: payload.deviceCertFingerprint)
                 }
             }
         }
     }
 
-    private func reply(to connection: NWConnection, success: Bool, reason: String?) {
+    private func reply(to connection: NWConnection, success: Bool, reason: String?, fingerprint: String) {
         var body: [String: Any] = [
             "type": "pair_result", "version": SignalingParser.version,
             "device_id": macDeviceId, "success": success,
@@ -275,22 +400,37 @@ final class TLSServer {
         } else {
             body["reason"] = reason ?? "invalid_token"
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else {
+            self.logRejection(.pairReplyEncodeFailed, fingerprint: fingerprint, type: .error)
+            return connection.cancel()
+        }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "pair_result", metadata: [meta])
         connection.send(content: data, contentContext: context, isComplete: true,
                         completion: .contentProcessed { _ in })
     }
 
-    /// Send a JSON text message to all connected paired clients.
-    func broadcast(text: String) {
+    /// Send a JSON text message only to the authenticated paired client.
+    func send(text: String, to fingerprint: String) {
         guard let data = text.data(using: .utf8) else { return }
+        let target = fingerprint.lowercased()
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-        let context = NWConnection.ContentContext(identifier: "broadcast", metadata: [meta])
+        let context = NWConnection.ContentContext(identifier: "session_reply", metadata: [meta])
         queue.async {
-            self.connections.values.forEach { connection, _ in
+            let matching = self.connections.values.filter { $0.1 == target }
+            os_log("TLSServer: send len=%{public}d to=%{public}@ matches=%{public}d",
+                   log: Self.log, type: .info, data.count, String(target.prefix(8)), matching.count)
+            matching.forEach { connection, _ in
                 connection.send(content: data, contentContext: context, isComplete: true,
-                                completion: .contentProcessed { _ in })
+                                completion: .contentProcessed { error in
+                                    if let error {
+                                        os_log("TLSServer: send failed %{public}@",
+                                               log: Self.log, type: .error, error.localizedDescription)
+                                    } else {
+                                        os_log("TLSServer: send completed len=%{public}d",
+                                               log: Self.log, type: .info, data.count)
+                                    }
+                                })
             }
         }
     }

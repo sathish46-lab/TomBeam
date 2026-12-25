@@ -33,17 +33,22 @@ final class AppServices: ObservableObject {
         self.usbManager = usb
         self.serverPort = port
 
-        handler.onAnswer = { [weak self] answer in
-            guard let text = SignalingEncoder.encode(answer) else { return }
-            self?.tlsServer?.broadcast(text: text)
+        handler.onAnswer = { [weak self] answer, peerFingerprint in
+            guard let text = SignalingEncoder.encode(answer) else {
+                os_log("AppServices: failed to encode session_answer", log: Self.log, type: .error)
+                return
+            }
+            os_log("AppServices: MEDIA_STEP 2/8 answer encoded and sent session=%{public}@ port=%{public}d",
+                   log: Self.log, type: .info, answer.sessionId, answer.mediaPort)
+            self?.tlsServer?.send(text: text, to: peerFingerprint)
         }
-        handler.onKeyframeRequest = { [weak self] request in
+        handler.onKeyframeRequest = { [weak self] request, peerFingerprint in
             guard let text = SignalingEncoder.encode(request) else { return }
-            self?.tlsServer?.broadcast(text: text)
+            self?.tlsServer?.send(text: text, to: peerFingerprint)
         }
-        handler.onConnectionFailed = { [weak self] failure in
+        handler.onConnectionFailed = { [weak self] failure, peerFingerprint in
             guard let text = SignalingEncoder.encode(failure) else { return }
-            self?.tlsServer?.broadcast(text: text)
+            self?.tlsServer?.send(text: text, to: peerFingerprint)
         }
         handler.onConnectionLost = { [weak handler] in
             DispatchQueue.main.async {

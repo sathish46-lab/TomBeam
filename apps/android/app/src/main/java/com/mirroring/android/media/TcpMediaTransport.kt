@@ -1,38 +1,82 @@
 package com.mirroring.android.media
 
 import android.util.Log
+import com.mirroring.android.network.PinTrustManager
+import com.mirroring.android.network.createPinnedTlsSocket
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.net.InetSocketAddress
+import java.io.InputStream
 import java.net.ServerSocket
-import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.ArrayDeque
+import javax.net.ssl.KeyManager
 
-/// Multiplexed binary media/control socket over TCP.
+/// Multiplexed binary media/control socket over mutual TLS on TCP.
+///
+/// The Android client pins the Mac certificate, presents its Android Keystore
+/// client certificate, and sends the single-use media authorization line before
+/// any media framing:
+///   MRM1 <session_id> <token>\n
+/// The Mac replies with `MRM1 OK\n` only after verifying the peer certificate,
+/// session id and single-use token.
 ///
 /// Frame formats (all multibyte big-endian):
 ///   0x01 video NAL  (Android -> Mac): [0x01][4-byte length][NAL bytes]
 ///   0x02 control    (Mac   -> Android): [0x02][2-byte maxEdge][2-byte bitrateMbps]
 ///
-/// NOTE: plain framing per the requested spec. The requested TCP mode overrides
-/// the AGENTS.md UDP media rule; media payload itself is not encrypted here.
+/// Video frames are enqueued without blocking capture. A bounded queue keeps
+/// the newest frames and drops stale ones, requesting a sync frame after drops.
 class TcpMediaTransport(
     private val host: String,
     private val port: Int,
+    private val pinnedFingerprintSha256: String,
+    private val keyManagers: Array<KeyManager>,
+    private val sessionId: String,
+    private val token: String,
+    private val connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
 ) {
-    private companion object {
+    companion object {
         const val TAG = "TcpMediaTransport"
         const val TYPE_VIDEO = 0x01
         const val TYPE_CONTROL = 0x02
+        const val TYPE_PING = 0x03
+        const val TYPE_PONG = 0x04
         const val MAX_NAL_LEN = 4_000_000
+        const val CONNECT_TIMEOUT_MS = 10_000
+        const val READ_TIMEOUT_MS = 5_000
+        const val MAX_QUEUED_FRAMES = 2
+        const val DROP_SYNC_INTERVAL_MS = 500L
+
+        fun readLong(bytes: ByteArray, offset: Int = 0): Long {
+            var value: Long = 0
+            for (i in 0 until 8) {
+                value = (value shl 8) or (bytes[offset + i].toLong() and 0xFF)
+            }
+            return value
+        }
+
+        fun writeLong(bytes: ByteArray, offset: Int, value: Long) {
+            for (i in 7 downTo 0) {
+                bytes[offset + (7 - i)] = ((value ushr (i * 8)) and 0xFF).toByte()
+            }
+        }
     }
 
     private val lock = Any()
-    @Volatile private var socket: Socket? = null
+    private val writeLock = Any()
+    private val queueLock = Object()
+    private val frameQueue = ArrayDeque<List<ByteArray>>()
+
+    @Volatile private var socket: javax.net.ssl.SSLSocket? = null
     @Volatile private var out: DataOutputStream? = null
     @Volatile private var inStream: DataInputStream? = null
     @Volatile private var running = false
     @Volatile private var receiverThread: Thread? = null
+    @Volatile private var senderThread: Thread? = null
+    @Volatile private var lastDropSyncMs = 0L
     @Volatile var bytesSent: Long = 0
         private set
     @Volatile var framesSent: Long = 0
@@ -40,36 +84,120 @@ class TcpMediaTransport(
 
     var onVideoNal: ((ByteArray) -> Unit)? = null
     var onControl: ((Int /*maxEdge*/, Int /*bitrateMbps*/) -> Unit)? = null
+    var onPong: ((ByteArray) -> Unit)? = null
+    var onStaleFrameDropped: (() -> Unit)? = null
 
     fun connect(): Boolean {
-        closeLocked()
+        close()
+        if (pinnedFingerprintSha256.isBlank()) {
+            Log.w(TAG, "Refusing media connection without a pinned Mac certificate")
+            return false
+        }
+        if (sessionId.isEmpty() || token.length !in 32..256) {
+            Log.w(TAG, "Refusing media connection without a valid session token")
+            return false
+        }
         return try {
-            val s = Socket().apply {
-                setTcpNoDelay(true)
-                setSoTimeout(5000)
-                setKeepAlive(true)
+            val manager = PinTrustManager(pinnedFingerprintSha256)
+            val ssl = createPinnedTlsSocket(
+                host = host,
+                port = port,
+                trustManager = manager,
+                keyManagers = keyManagers,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = connectTimeoutMs,
+                onTlsClientCreated = {
+                    Log.i(TAG, "MEDIA_STEP 4/8 TLS client created (pin=${pinnedFingerprintSha256.take(8)})")
+                },
+                onConnectStarted = {
+                    Log.i(TAG, "MEDIA_STEP 5/8 connect started to $host:$port")
+                },
+                onHandshakeDone = {
+                    Log.i(TAG, "MEDIA_STEP 6/8 TLS handshake done")
+                },
+            )
+            val input = DataInputStream(BufferedInputStream(ssl.inputStream))
+            val output = DataOutputStream(BufferedOutputStream(ssl.outputStream))
+            output.write("MRM1 $sessionId $token\n".toByteArray(Charsets.UTF_8))
+            output.flush()
+            Log.i(TAG, "MEDIA_STEP 7/8 token sent session=$sessionId")
+            val ack = readLine(input, 32)
+            if (ack != "MRM1 OK") {
+                throw IllegalStateException("media authorization rejected")
             }
-            s.connect(InetSocketAddress(host, port), 5000)
-            val o = DataOutputStream(s.outputStream)
-            val i = DataInputStream(s.inputStream)
+            Log.i(TAG, "MEDIA_STEP 8/8 token accepted session=$sessionId")
+            ssl.soTimeout = READ_TIMEOUT_MS
             synchronized(lock) {
-                socket = s
-                out = o
-                inStream = i
+                socket = ssl
+                out = output
+                inStream = input
                 running = true
             }
-            receiverThread = Thread({ receiveLoop(s, i) }, "TcpMediaReceiver")
-            receiverThread?.start()
-            Log.d(TAG, "Connected to $host:$port TCP_NODELAY=true")
+            synchronized(queueLock) {
+                frameQueue.clear()
+                lastDropSyncMs = 0L
+                queueLock.notifyAll()
+            }
+            val sender = Thread({ sendLoop() }, "TcpMediaSender").apply {
+                isDaemon = true
+                start()
+            }
+            senderThread = sender
+            val receiver = Thread({ receiveLoop(ssl, input) }, "TcpMediaReceiver").apply {
+                isDaemon = true
+                start()
+            }
+            receiverThread = receiver
+            Log.d(TAG, "Connected to $host:$port over mTLS (pin verified)")
             true
         } catch (e: Exception) {
-            Log.w(TAG, "TCP media connect failed: ${e.message}")
+            Log.e(TAG, "mTLS media connect failed: ${e.javaClass.simpleName}: ${e.message}", e)
             close()
             false
         }
     }
 
-    private fun receiveLoop(socket: Socket, input: DataInputStream) {
+    private fun sendLoop() {
+        while (running) {
+            val frame: List<ByteArray>
+            synchronized(queueLock) {
+                while (running && frameQueue.isEmpty()) {
+                    try {
+                        queueLock.wait()
+                    } catch (_: InterruptedException) {
+                        return
+                    }
+                }
+                if (!running) return
+                frame = frameQueue.removeFirst()
+            }
+            val output = out
+            if (output == null) {
+                close()
+                return
+            }
+            var frameBytes = 0L
+            try {
+                synchronized(writeLock) {
+                    for (nal in frame) {
+                        output.writeByte(TYPE_VIDEO)
+                        output.writeInt(nal.size)
+                        output.write(nal)
+                        frameBytes += nal.size.toLong() + 5
+                    }
+                    output.flush()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "TLS media send failed: ${e.javaClass.simpleName}")
+                close()
+                return
+            }
+            bytesSent += frameBytes
+            framesSent++
+        }
+    }
+
+    private fun receiveLoop(socket: javax.net.ssl.SSLSocket, input: DataInputStream) {
         val typeBuf = ByteArray(1)
         while (running) {
             try {
@@ -77,12 +205,12 @@ class TcpMediaTransport(
             } catch (e: SocketTimeoutException) {
                 continue
             } catch (e: Exception) {
-                if (running) Log.w(TAG, "TCP media read failed: ${e.message}")
+                if (running) Log.w(TAG, "TLS media read failed: ${e.javaClass.simpleName}")
                 break
             }
             val type = typeBuf[0].toInt() and 0xFF
             when (type) {
-                TYPE_VIDEO -> {
+                TYPE_VIDEO, TYPE_PING, TYPE_PONG -> {
                     val lenBuf = ByteArray(4)
                     input.readFully(lenBuf)
                     val len = ((lenBuf[0].toInt() and 0xFF) shl 24) or
@@ -90,12 +218,16 @@ class TcpMediaTransport(
                               ((lenBuf[2].toInt() and 0xFF) shl 8) or
                               (lenBuf[3].toInt() and 0xFF)
                     if (len <= 0 || len > MAX_NAL_LEN) {
-                        Log.w(TAG, "Invalid NAL length $len")
+                        Log.w(TAG, "Invalid payload length $len for type $type")
                         break
                     }
-                    val nal = ByteArray(len)
-                    input.readFully(nal)
-                    onVideoNal?.invoke(nal)
+                    val payload = ByteArray(len)
+                    input.readFully(payload)
+                    when (type) {
+                        TYPE_VIDEO -> onVideoNal?.invoke(payload)
+                        TYPE_PING -> sendPong(payload)
+                        TYPE_PONG -> onPong?.invoke(payload)
+                    }
                 }
                 TYPE_CONTROL -> {
                     val ctrl = ByteArray(4)
@@ -115,42 +247,110 @@ class TcpMediaTransport(
         close()
     }
 
+    /// Non-blocking enqueue. The newest frame is kept; stale queued frames are
+    /// dropped. The callback fires (rate-limited) after any drop so the encoder
+    /// can emit a sync frame.
     fun sendNals(nals: List<ByteArray>) {
-        val o: DataOutputStream?
-        synchronized(lock) { o = out }
-        if (o == null || !running) return
-        try {
-            for (nal in nals) {
-                o.writeByte(TYPE_VIDEO)
-                o.writeInt(nal.size) // big-endian
-                o.write(nal)
-                o.flush()
-                bytesSent += nal.size.toLong() + 5
-                framesSent++
+        if (nals.isEmpty() || !running || out == null) return
+        var dropped = false
+        var requestSync = false
+        val nowMs = System.nanoTime() / 1_000_000
+        synchronized(queueLock) {
+            if (!running || out == null) return
+            while (frameQueue.size >= MAX_QUEUED_FRAMES) {
+                frameQueue.removeFirst()
+                dropped = true
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "TCP media send failed: ${e.message}")
-            close()
+            frameQueue.addLast(nals)
+            if (dropped && (lastDropSyncMs == 0L || nowMs - lastDropSyncMs >= DROP_SYNC_INTERVAL_MS)) {
+                lastDropSyncMs = nowMs
+                requestSync = true
+            }
+            queueLock.notifyAll()
+        }
+        if (requestSync) {
+            try { onStaleFrameDropped?.invoke() } catch (_: Exception) {}
         }
     }
 
     fun sendControl(maxEdge: Int, bitrateMbps: Int) {
-        val o: DataOutputStream?
-        synchronized(lock) { o = out }
-        if (o == null || !running) return
+        val output = out
+        if (output == null || !running) return
         try {
-            o.writeByte(TYPE_CONTROL)
-            o.writeShort(maxEdge) // Java writeShort(int): 2 bytes big-endian
-            o.writeShort(bitrateMbps)
-            o.flush()
+            synchronized(writeLock) {
+                output.writeByte(TYPE_CONTROL)
+                output.writeShort(maxEdge)
+                output.writeShort(bitrateMbps)
+                output.flush()
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "TCP control send failed: ${e.message}")
+            Log.w(TAG, "TLS control send failed: ${e.javaClass.simpleName}")
             close()
+        }
+    }
+
+    /// Send a 0x03 ping with an 8-byte big-endian wall-clock timestamp.
+    fun sendPing(nowMs: Long): Boolean {
+        val output = out
+        if (output == null || !running) return false
+        return try {
+            synchronized(writeLock) {
+                output.writeByte(TYPE_PING)
+                output.writeInt(8)
+                writeLong(output, nowMs)
+                output.flush()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "TLS ping send failed: ${e.javaClass.simpleName}")
+            close()
+            false
+        }
+    }
+
+    /// Reply to a ping with a 0x04 pong echoing the timestamp payload.
+    private fun sendPong(payload: ByteArray) {
+        val output = out
+        if (output == null || !running) return
+        try {
+            synchronized(writeLock) {
+                output.writeByte(TYPE_PONG)
+                output.writeInt(payload.size)
+                output.write(payload)
+                output.flush()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "TLS pong send failed: ${e.javaClass.simpleName}")
+            close()
+        }
+    }
+
+    private fun readLine(input: InputStream, maxLength: Int): String? {
+        val buffer = ByteArrayOutputStream()
+        while (buffer.size() <= maxLength) {
+            val b = input.read()
+            when {
+                b == -1 -> return null
+                b == '\n'.code -> return String(buffer.toByteArray(), Charsets.UTF_8)
+                b == '\r'.code -> Unit
+                else -> buffer.write(b)
+            }
+        }
+        return null
+    }
+
+    private fun writeLong(out: DataOutputStream, value: Long) {
+        for (i in 7 downTo 0) {
+            out.write(((value ushr (i * 8)) and 0xFF).toInt())
         }
     }
 
     fun close() {
         running = false
+        synchronized(queueLock) {
+            frameQueue.clear()
+            queueLock.notifyAll()
+        }
         synchronized(lock) { closeLocked() }
     }
 
