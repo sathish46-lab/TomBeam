@@ -41,6 +41,7 @@ class DebugStats(
 data class PairedShareInfo(
     val host: String,
     val port: Int,
+    val mediaHost: String,
     val macDeviceId: String,
     val deviceId: String,
     val deviceName: String,

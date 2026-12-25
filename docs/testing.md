@@ -1,6 +1,6 @@
 # Mirroring — test results (2026-12-23)
 
-Current status: Android → Mac mirroring works end-to-end on real devices (pairing, whole-screen capture, rotation, connection-loss recovery via phone Reconnect, rapid stop/restart, notification Stop, debug stats). Full details and evidence are in [`live-test.md`](live-test.md).
+Current status: These results predate Phase S1. Wi-Fi media is now mutual-TLS TCP with protocol v3 and a per-session single-use media token (`AGENTS.md`). Pairing/capture results below may still apply, but UDP/WebRTC/USB-media results are void until re-run against the TCP/TLS media path. Full details and evidence are in [`live-test.md`](live-test.md).
 
 ## Environment
 

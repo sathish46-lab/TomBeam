@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,9 @@ import androidx.core.content.ContextCompat
 import com.mirroring.android.R
 import com.mirroring.android.domain.PairingViewModel
 import com.mirroring.android.screen.ShareService
+import com.mirroring.android.screen.session.ShareErrorKind
+import com.mirroring.android.screen.session.ShareErrorState
+import com.mirroring.android.screen.session.ShareSessionStatus
 import com.mirroring.android.ui.components.LoadingMessage
 import com.mirroring.android.ui.components.PrimaryButton
 import com.mirroring.android.ui.components.SecondaryButton
@@ -85,11 +89,21 @@ fun MirroringScreen(
     var debugStats by remember { mutableStateOf(DebugStats()) }
     var lastStatsTime by remember { mutableStateOf(0L) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    val shareError by ShareSessionStatus.error.collectAsState()
 
     LaunchedEffect(isSharing) {
         while (isSharing) {
             nowMs = System.currentTimeMillis()
             delay(500)
+        }
+    }
+
+    LaunchedEffect(shareError) {
+        if (shareError != null) {
+            isSharing = false
+            debugStats = DebugStats()
+            lastStatsTime = 0
+            nowMs = System.currentTimeMillis()
         }
     }
 
@@ -111,11 +125,13 @@ fun MirroringScreen(
                     putExtra(ShareService.EXTRA_RESULT_DATA, data)
                     putExtra(ShareService.EXTRA_PINNED_FINGERPRINT, sharingDevice?.fingerprint ?: "")
                     putExtra(ShareService.EXTRA_HOST, sharingDevice?.host ?: "")
+                    putExtra(ShareService.EXTRA_MEDIA_HOST, sharingDevice?.mediaHost ?: sharingDevice?.host ?: "")
                     putExtra(ShareService.EXTRA_PORT, sharingDevice?.port ?: 0)
                     putExtra(ShareService.EXTRA_MAC_DEVICE_ID, sharingDevice?.macDeviceId ?: "")
                     putExtra(ShareService.EXTRA_MY_DEVICE_ID, pairViewModel?.getMyDeviceId() ?: "")
                     putExtra(ShareService.EXTRA_MY_DEVICE_NAME, pairViewModel?.getMyDeviceName() ?: "")
                 }
+                ShareSessionStatus.clear()
                 context.startForegroundService(serviceIntent)
                 val now = System.currentTimeMillis()
                 isSharing = true
@@ -172,6 +188,7 @@ fun MirroringScreen(
             action = ShareService.ACTION_STOP
         }
         context.stopService(serviceIntent)
+        ShareSessionStatus.clear()
         isSharing = false
         debugStats = DebugStats()
         lastStatsTime = 0
@@ -207,6 +224,8 @@ fun MirroringScreen(
                         },
                         onStartSharing = ::startSharing,
                         onStopSharing = ::stopSharing,
+                        onPairAgain = onGoHome,
+                        error = shareError,
                         modifier = contentModifier,
                         stats = debugStats,
                     )
@@ -309,6 +328,8 @@ fun MirroringScreen(
                     },
                     onStartSharing = ::startSharing,
                     onStopSharing = ::stopSharing,
+                    onPairAgain = onGoHome,
+                    error = shareError,
                     modifier = contentModifier,
                     stats = debugStats,
                 )
@@ -331,10 +352,13 @@ private fun SharingContent(
     onRetry: () -> Unit,
     onStartSharing: () -> Unit,
     onStopSharing: () -> Unit,
+    onPairAgain: () -> Unit,
+    error: ShareErrorState?,
     modifier: Modifier,
     stats: DebugStats = DebugStats(),
 ) {
     val palette = LocalPalette.current
+    val failed = error != null
     Column(modifier = modifier) {
         Spacer(Modifier.height(16.dp))
         Surface(
@@ -346,18 +370,31 @@ private fun SharingContent(
             Column(modifier = Modifier.padding(16.dp)) {
                 StatusBadge(
                     label = stringResource(
-                        if (connectionLost) R.string.mirroring_sharing_lost_title
-                        else if (isSharing) R.string.mirroring_sharing_badge
-                        else R.string.mirroring_sharing_empty_title,
+                        when {
+                            error?.kind == ShareErrorKind.UnpairedDevice -> R.string.mirroring_sharing_unpaired_title
+                            error?.kind == ShareErrorKind.ProtocolRejected -> R.string.mirroring_sharing_rejected_title
+                            error != null -> R.string.mirroring_sharing_error_title
+                            connectionLost -> R.string.mirroring_sharing_lost_title
+                            isSharing -> R.string.mirroring_sharing_badge
+                            else -> R.string.mirroring_sharing_empty_title
+                        },
                     ),
-                    tone = if (connectionLost) StatusTone.Error else if (isSharing) StatusTone.Success else StatusTone.Neutral,
+                    tone = if (failed || connectionLost) StatusTone.Error
+                    else if (isSharing) StatusTone.Success else StatusTone.Neutral,
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
                     text = stringResource(
-                        if (connectionLost) R.string.mirroring_sharing_lost_body
-                        else if (isSharing) R.string.mirroring_sharing_title
-                        else R.string.mirroring_sharing_ready_title,
+                        when {
+                            error?.kind == ShareErrorKind.UnpairedDevice ->
+                                R.string.mirroring_sharing_unpaired_title
+                            error?.kind == ShareErrorKind.ProtocolRejected ->
+                                R.string.mirroring_sharing_rejected_title
+                            error != null -> R.string.mirroring_sharing_error_title
+                            connectionLost -> R.string.mirroring_sharing_lost_title
+                            isSharing -> R.string.mirroring_sharing_title
+                            else -> R.string.mirroring_sharing_ready_title
+                        },
                         peerName,
                     ),
                     style = MaterialTheme.typography.titleLarge,
@@ -366,9 +403,16 @@ private fun SharingContent(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = stringResource(
-                        if (connectionLost) R.string.mirroring_sharing_lost_reconnect_body
-                        else if (isSharing) R.string.mirroring_sharing_body
-                        else R.string.mirroring_sharing_ready_body,
+                        when {
+                            error?.kind == ShareErrorKind.UnpairedDevice ->
+                                R.string.mirroring_sharing_unpaired_body
+                            error?.kind == ShareErrorKind.ProtocolRejected ->
+                                R.string.mirroring_sharing_rejected_body
+                            error != null -> R.string.mirroring_sharing_error_body
+                            connectionLost -> R.string.mirroring_sharing_lost_reconnect_body
+                            isSharing -> R.string.mirroring_sharing_body
+                            else -> R.string.mirroring_sharing_ready_body
+                        },
                     ),
                     style = MaterialTheme.typography.bodyLarge,
                     color = palette.textSecondary,
@@ -407,7 +451,19 @@ private fun SharingContent(
             )
         }
         Spacer(Modifier.weight(1f))
-        if (isSharing && !connectionLost) {
+        if (error?.kind == ShareErrorKind.UnpairedDevice) {
+            PrimaryButton(
+                text = stringResource(R.string.mirroring_pair_again),
+                onClick = onPairAgain,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else if (failed) {
+            PrimaryButton(
+                text = stringResource(R.string.common_try_again),
+                onClick = onRetry,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else if (isSharing && !connectionLost) {
             PrimaryButton(
                 text = stringResource(R.string.mirroring_stop_sharing),
                 onClick = onStopSharing,

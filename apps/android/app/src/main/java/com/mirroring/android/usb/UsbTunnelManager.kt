@@ -1,7 +1,39 @@
 package com.mirroring.android.usb
 
+import android.content.Context
+import com.mirroring.android.domain.TestControlHost
 import java.net.InetSocketAddress
 import java.net.Socket
+
+enum class TransportMode(val key: String) {
+    AUTO("auto"),
+    USB("usb"),
+    WIFI("wifi");
+
+    companion object {
+        fun fromKey(key: String?): TransportMode =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: AUTO
+    }
+}
+
+object TransportModeStore {
+    private const val PREFS = "mirroring_settings"
+    private const val KEY = "transport_mode"
+
+    fun read(context: Context): TransportMode {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+        val mode = TransportMode.fromKey(raw)
+        TestControlHost.mode = mode.key
+        return mode
+    }
+
+    fun write(context: Context, mode: TransportMode) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY, mode.key)
+            .apply()
+        TestControlHost.mode = mode.key
+    }
+}
 
 /** Probes whether a TCP port is reachable on a given host. */
 interface PortProbe {
@@ -50,6 +82,8 @@ class UsbTunnelManager(
     companion object {
         /** Must match TLSServer.defaultPort on macOS. */
         const val TLS_SERVER_PORT = 18080
+        /** Must match USBDeviceManager.usbMediaPort on macOS. */
+        const val USB_MEDIA_PORT = 18081
 
         fun isLoopback(host: String): Boolean =
             host == "127.0.0.1" || host == "::1" || host.equals("localhost", ignoreCase = true)

@@ -53,7 +53,7 @@ class H264ScreenEncoder(
         @Volatile var pps: ByteArray? = null
     }
 
-    fun currentCaptureSize(): Pair<Int, Int> {
+    fun currentCaptureSize(maxCap: Int = 1920): Pair<Int, Int> {
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
         (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
@@ -66,24 +66,25 @@ class H264ScreenEncoder(
             height = fallback.heightPixels
         }
         val maxDim = maxOf(width, height)
-        if (maxDim > 1920) {
-            val scale = 1920f / maxDim
+        if (maxDim > maxCap) {
+            val scale = maxCap.toFloat() / maxDim
             width = (width * scale).toInt()
             height = (height * scale).toInt()
         }
-        width = (width / 2 * 2).coerceIn(16, 1920)
-        height = (height / 2 * 2).coerceIn(16, 1920)
+        width = (width / 2 * 2).coerceIn(16, maxCap)
+        height = (height / 2 * 2).coerceIn(16, maxCap)
         return width to height
     }
 
     /// Scale current capture size to maxEdge preserving aspect ratio, rounded to 16.
     fun computeTargetSize(maxEdge: Int): Pair<Int, Int> {
-        val (w, h) = currentCaptureSize()
+        val cap = maxOf(1920, maxEdge).coerceAtMost(3840)
+        val (w, h) = currentCaptureSize(maxCap = cap)
         val scale = if (maxEdge <= 0) 1f else maxEdge.toFloat() / maxOf(w, h).coerceAtLeast(1)
         var nw = (w * scale).toInt()
         var nh = (h * scale).toInt()
-        nw = (nw / 16 * 16).coerceAtLeast(16)
-        nh = (nh / 16 * 16).coerceAtLeast(16)
+        nw = (nw / 16 * 16).coerceIn(16, 3840)
+        nh = (nh / 16 * 16).coerceIn(16, 3840)
         return nw to nh
     }
 
@@ -156,14 +157,21 @@ class H264ScreenEncoder(
         val br = if (pendingBitrateBps > 0) pendingBitrateBps else bitrateBps
         pendingBitrateBps = 0
         val (width, height) = if (edge > 0) computeTargetSize(edge) else currentCaptureSize()
+        val highRes = maxOf(width, height) > 1920
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, br)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 1 s IDR for low latency
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-            setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel4)
+            setInteger(
+                MediaFormat.KEY_PROFILE,
+                if (highRes) MediaCodecInfo.CodecProfileLevel.AVCProfileHigh else MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
+            )
+            setInteger(
+                MediaFormat.KEY_LEVEL,
+                if (highRes) MediaCodecInfo.CodecProfileLevel.AVCLevel51 else MediaCodecInfo.CodecProfileLevel.AVCLevel4,
+            )
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) // requested: no B-frames
             setInteger(MediaFormat.KEY_PRIORITY, 0)     // requested
         }
@@ -218,6 +226,7 @@ class H264ScreenEncoder(
         val newSession = CodecSession(codec, Thread({ encodeLoop(codec, width, height) }, "ScreenEncoder"), width, height)
         session = newSession
         newSession.thread.start()
+        requestKeyframe()
         Log.i(TAG, "Encoder started ${width}x${height}@${fps} bitrate=$br edge=$edge")
     }
 

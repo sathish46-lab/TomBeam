@@ -2,6 +2,8 @@
 
 Read AGENTS.md first. This file adds to it. Where they differ, this file wins.
 
+**Current phase (S1):** Wi-Fi media is mutual-TLS TCP with a per-session token (protocol v3), not UDP/WebRTC. Sections below that mention ICE, STUN/TURN, `RtpSender`, UDP datagrams, or USB-only media streaming are void for S1 and must be re-implemented/re-validated in Phase 4+.
+
 ## How to work (these rules matter more than the features)
 1. Analyse before you change. Read the code, then write a short plan with files.
 2. One phase at a time. Finish it, run the checks, commit, then stop and report.
@@ -20,8 +22,7 @@ Read AGENTS.md first. This file adds to it. Where they differ, this file wins.
 a) Wi-Fi recovery: after Wi-Fi off then on, frames must rise again by themselves.
    Find the real cause (dead signaling socket, stale Mac address, no new ICE
    gathering, no keyframe). Phone drives recovery. Fix it.
-b) Pairing with the 9-digit code: explain what it is bound to. It must be bound
-   to the Mac's certificate fingerprint, or be replaced by QR-only pairing.
+b) Pairing is QR-only with certificate pinning; the 9-digit check code is visual confirmation only and is not a pairing path.
 c) Pass ./stress.sh wifi 10 with 10/10 rounds (frames return, 0 crashes).
 Do not start Phase 1 until this passes.
 
@@ -34,10 +35,7 @@ Rules:
 - Wi-Fi mode and USB mode are separate modules behind one transport interface.
   Removing one must not break the other. They share capture, UI and pairing only.
 - If both links are up, the chosen mode decides. Auto prefers USB.
-- USB only needs a real USB media path (phone MediaCodec H.264 to Mac
-  VideoToolbox over adb reverse TCP, with TLS and a per-session token). Until it
-  exists, show USB only as disabled with the text "USB mode coming", and say so
-  in docs. Do not pretend WebRTC media travels over the signaling tunnel.
+- USB-only media is not implemented in S1. Show USB only as disabled with the text "USB setup" until a separate USB media module passes real-device tests. Do not pretend WebRTC or UDP media travels over the signaling tunnel.
 - Show the active mode on both apps ("Wi-Fi" or "USB").
 - Switching mode while sharing stops the session cleanly, then starts the new one.
 
@@ -61,10 +59,7 @@ Selectable from the phone, and from the Mac window as a request the phone applie
   screen cannot produce. A 4K option appears only if the display is 4K.
 - FPS: 15, 30, 60 (60 only if the encoder and link keep up).
 - Quality presets: Low latency, Balanced, Best quality, mapping to bitrate caps.
-- Apply instantly without restarting: use the video source's output-format
-  adaptation and RtpSender encoding parameters (maxBitrate, maxFramerate,
-  scaleResolutionDownBy). Verify these exist in the pinned libraries first and
-  cite them. If a change needs a restart, say so in the UI.
+- Apply instantly without restarting where the codec supports it; otherwise require a restart and say so in the UI. Do not reference WebRTC/RtpSender.
 - Show the actual resolution, fps, bitrate and RTT in the overlay (real stats).
 
 ## Phase 4: latency

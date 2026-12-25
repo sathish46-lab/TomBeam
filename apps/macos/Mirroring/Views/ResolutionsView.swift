@@ -22,6 +22,8 @@ struct ResolutionsView: View {
                     Text("720p").tag(720)
                     Text("900p").tag(900)
                     Text("1080p").tag(1080)
+                    Text("2K").tag(2560)
+                    Text("4K").tag(3840)
                 }
                 .pickerStyle(.segmented)
 

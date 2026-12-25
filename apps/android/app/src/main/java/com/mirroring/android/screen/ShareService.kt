@@ -11,11 +11,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.widget.Toast
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.mirroring.android.R
 import com.mirroring.android.domain.CertificateStore
+import com.mirroring.android.screen.session.ShareErrorKind
 import com.mirroring.android.screen.session.ShareSession
+import com.mirroring.android.screen.session.ShareSessionStatus
 import com.mirroring.android.ui.state.DebugStats
 
 class ShareService : Service() {
@@ -31,13 +34,16 @@ class ShareService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        Log.d(TAG, "onStartCommand action=$action startId=$startId")
         when (action) {
             ACTION_START -> {
                 val resultData = intent?.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
                 val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
+                Log.d(TAG, "onStartCommand ACTION_START: resultCode=$resultCode hasResultData=${resultData != null}")
 
                 // Invalid or missing consent: never start sharing.
                 if (!consentValid(resultCode, resultData != null)) {
+                    Log.e(TAG, "consentValid=false — stopping service")
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -45,6 +51,7 @@ class ShareService : Service() {
 
                 val pinnedFingerprintSha256 = intent.getStringExtra(EXTRA_PINNED_FINGERPRINT) ?: return START_NOT_STICKY
                 val host = intent.getStringExtra(EXTRA_HOST) ?: return START_NOT_STICKY
+                val mediaHost = intent.getStringExtra(EXTRA_MEDIA_HOST) ?: host
                 val port = intent.getIntExtra(EXTRA_PORT, 0)
                 val macDeviceId = intent.getStringExtra(EXTRA_MAC_DEVICE_ID) ?: return START_NOT_STICKY
                 val myDeviceId = intent.getStringExtra(EXTRA_MY_DEVICE_ID) ?: return START_NOT_STICKY
@@ -65,6 +72,8 @@ class ShareService : Service() {
                 }
 
                 val generation = ++sessionGeneration
+                ShareSessionStatus.clear()
+                Log.d(TAG, "onStartCommand ACTION_START: host=$host mediaHost=$mediaHost port=$port resultCode=$resultCode")
                 ShareSession.start(
                     context = this,
                     resultCode = resultCode,
@@ -72,6 +81,7 @@ class ShareService : Service() {
                     pinnedFingerprintSha256 = pinnedFingerprintSha256,
                     keyManagers = CertificateStore.keyManagers(),
                     host = host,
+                    mediaHost = mediaHost,
                     port = port,
                     macDeviceId = macDeviceId,
                     myDeviceId = myDeviceId,
@@ -83,10 +93,14 @@ class ShareService : Service() {
                         }
                     },
                     onStats = onStats,
+                    onError = { kind: ShareErrorKind, detail: String? ->
+                        ShareSessionStatus.fail(kind, detail)
+                    },
                 )
             }
             ACTION_STOP -> {
                 sessionGeneration++
+                ShareSessionStatus.clear()
                 ShareSession.stop()
                 stopForeground(true)
                 stopSelf()
@@ -141,6 +155,7 @@ class ShareService : Service() {
     }
 
     companion object {
+        private const val TAG = "ShareService"
         private const val CHANNEL_ID = "mirroring_sharing"
         private const val SHARE_NOTIFICATION_ID = 1001
 
@@ -157,6 +172,7 @@ class ShareService : Service() {
         const val EXTRA_RESULT_DATA = "com.mirroring.android.extra.RESULT_DATA"
         const val EXTRA_PINNED_FINGERPRINT = "com.mirroring.android.extra.PINNED_FINGERPRINT"
         const val EXTRA_HOST = "com.mirroring.android.extra.HOST"
+        const val EXTRA_MEDIA_HOST = "com.mirroring.android.extra.MEDIA_HOST"
         const val EXTRA_PORT = "com.mirroring.android.extra.PORT"
         const val EXTRA_MAC_DEVICE_ID = "com.mirroring.android.extra.MAC_DEVICE_ID"
         const val EXTRA_MY_DEVICE_ID = "com.mirroring.android.extra.MY_DEVICE_ID"

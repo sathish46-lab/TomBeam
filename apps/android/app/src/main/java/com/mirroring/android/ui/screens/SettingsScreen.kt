@@ -34,6 +34,7 @@ import com.mirroring.android.Appearance
 import com.mirroring.android.BuildConfig
 import com.mirroring.android.R
 import com.mirroring.android.domain.PairedDevice
+import com.mirroring.android.usb.TransportMode
 import com.mirroring.android.ui.components.MirroringBottomBar
 import com.mirroring.android.ui.components.ScreenScaffold
 import com.mirroring.android.ui.components.TopLevelTab
@@ -46,6 +47,8 @@ fun SettingsScreen(
     appearance: Appearance,
     onAppearanceChange: (Appearance) -> Unit,
     onOpenHome: () -> Unit,
+    transportMode: TransportMode = TransportMode.AUTO,
+    onTransportModeChange: (TransportMode) -> Unit = {},
     pairedDevices: Map<String, PairedDevice> = emptyMap(),
     onUnpair: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -80,6 +83,17 @@ fun SettingsScreen(
             AppearanceSelector(
                 appearance = appearance,
                 onAppearanceChange = onAppearanceChange,
+            )
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = "Connection mode",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.text,
+            )
+            Spacer(Modifier.height(12.dp))
+            TransportModeSelector(
+                transportMode = transportMode,
+                onTransportModeChange = onTransportModeChange,
             )
             Spacer(Modifier.height(24.dp))
             Text(
@@ -171,6 +185,49 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun TransportModeSelector(
+    transportMode: TransportMode,
+    onTransportModeChange: (TransportMode) -> Unit,
+) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Tokens.Radius))
+            .border(1.dp, palette.outline, RoundedCornerShape(Tokens.Radius))
+            .background(palette.surface),
+    ) {
+        TransportMode.entries.forEach { option ->
+            val selected = option == transportMode
+            val label = when (option) {
+                TransportMode.AUTO -> "Auto"
+                TransportMode.USB -> "USB only"
+                TransportMode.WIFI -> "Wi-Fi only"
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = Tokens.TouchTarget)
+                    .background(if (selected) palette.accent else Color.Transparent)
+                    .selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                        onClick = { onTransportModeChange(option) },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) palette.onAccent else palette.text,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                )
+            }
         }
     }
 }

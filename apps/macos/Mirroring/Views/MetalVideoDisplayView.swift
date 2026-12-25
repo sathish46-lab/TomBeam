@@ -40,9 +40,9 @@ final class MetalVideoDisplayView: NSView, VideoSink {
         return out;
     }
 
-    fragment half4 fragment_sample(VertexOut in [[stage_in]],
-                                   texture2d<float> tex [[texture(0)]],
-                                   sampler s [[sampler(0)]]) {
+    fragment float4 fragment_sample(VertexOut in [[stage_in]],
+                                    texture2d<float> tex [[texture(0)]],
+                                    sampler s [[sampler(0)]]) {
         return tex.sample(s, in.texCoord);
     }
     """

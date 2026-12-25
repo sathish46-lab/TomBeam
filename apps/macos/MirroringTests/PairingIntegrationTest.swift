@@ -40,7 +40,7 @@ final class PairingIntegrationTest: XCTestCase {
 
         try client.sendJSON([
             "type": "pair_request",
-            "version": 2,
+            "version": 3,
             "device_id": CertificateStore.deviceId,
             "device_name": "Test Phone",
             "platform": "android",
@@ -91,7 +91,7 @@ final class PairingIntegrationTest: XCTestCase {
 
         try client.sendJSON([
             "type": "pair_request",
-            "version": 2,
+            "version": 3,
             "device_id": CertificateStore.deviceId,
             "device_name": "Test Phone",
             "platform": "android",
@@ -147,7 +147,7 @@ final class PairingIntegrationTest: XCTestCase {
     }
 }
 
-private enum LoopbackError: Error {
+enum LoopbackError: Error {
     case connect(String)
     case send(String)
     case receive(String)
@@ -156,7 +156,7 @@ private enum LoopbackError: Error {
 }
 
 /// Minimal mTLS WebSocket client mirroring the Android client's wire format.
-private final class LoopbackWebSocketClient {
+final class LoopbackWebSocketClient {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "mirroring.tests.loopback-client")
     private var buffer = Data()

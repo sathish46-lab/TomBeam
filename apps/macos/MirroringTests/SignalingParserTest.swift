@@ -12,12 +12,12 @@ final class SignalingParserTest: XCTestCase {
     {"codec":"aac_lc","sample_rate":48000,"channels":1,"bitrate_bps":128000}
     """
     private let securityJSON = """
-    {"key_hex":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","salt_hex":"a1b2c3d4","ssrc":305419896}
+    {"ssrc":305419896}
     """
 
     func testValidPairRequest() throws {
         let json = """
-        {"type":"pair_request","version":2,"device_id":"phone-device-1","device_name":"My Phone","platform":"android","token":"\(token)","device_cert_fingerprint":"\(fingerprint)"}
+        {"type":"pair_request","version":3,"device_id":"phone-device-1","device_name":"My Phone","platform":"android","token":"\(token)","device_cert_fingerprint":"\(fingerprint)"}
         """
         let message = try SignalingParser.parse(json)
         switch message {
@@ -32,7 +32,7 @@ final class SignalingParserTest: XCTestCase {
 
     func testValidPairResultSuccess() throws {
         let json = """
-        {"type":"pair_result","version":2,"device_id":"phone-device-1","success":true,"mac_name":"My Mac"}
+        {"type":"pair_result","version":3,"device_id":"phone-device-1","success":true,"mac_name":"My Mac"}
         """
         let message = try SignalingParser.parse(json)
         switch message {
@@ -47,7 +47,7 @@ final class SignalingParserTest: XCTestCase {
 
     func testValidPairResultFailure() throws {
         let json = """
-        {"type":"pair_result","version":2,"device_id":"phone-device-1","success":false,"reason":"invalid_token"}
+        {"type":"pair_result","version":3,"device_id":"phone-device-1","success":false,"reason":"invalid_token"}
         """
         let message = try SignalingParser.parse(json)
         switch message {
@@ -62,7 +62,7 @@ final class SignalingParserTest: XCTestCase {
 
     func testValidSessionOffer() throws {
         let json = """
-        {"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":\(videoJSON),"audio":\(audioJSON),"security":\(securityJSON)}
+        {"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":\(videoJSON),"audio":\(audioJSON),"security":\(securityJSON)}
         """
         let message = try SignalingParser.parse(json)
         switch message {
@@ -75,8 +75,7 @@ final class SignalingParserTest: XCTestCase {
             XCTAssertEqual(offer.video.width, 1080)
             XCTAssertEqual(offer.video.bitrateBps, 6_000_000)
             XCTAssertEqual(offer.audio.codec, "aac_lc")
-            XCTAssertEqual(offer.security.keyHex.count, 64)
-            XCTAssertEqual(offer.security.saltHex, "a1b2c3d4")
+            XCTAssertEqual(offer.security.ssrc, 305419896)
             XCTAssertEqual(offer.security.ssrc, 305419896)
         default:
             XCTFail("Expected session_offer")
@@ -85,16 +84,17 @@ final class SignalingParserTest: XCTestCase {
 
     func testValidSessionAnswerAndKeyframeRequest() throws {
         let answerJSON = """
-        {"type":"session_answer","version":2,"device_id":"mac-device-1","session_id":"\(sessionId)","transport":"wifi","media_port":19002,"video":\(videoJSON),"audio":\(audioJSON)}
+        {"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","transport":"wifi","media_port":19002,"video":\(videoJSON),"audio":\(audioJSON),"security":{"token":"\(token)"}}
         """
         guard case .sessionAnswer(let answer) = try SignalingParser.parse(answerJSON) else {
             return XCTFail("Expected session_answer")
         }
         XCTAssertEqual(answer.sessionId, sessionId)
         XCTAssertEqual(answer.mediaPort, 19002)
+        XCTAssertEqual(answer.security.token, token)
 
         let keyframeJSON = """
-        {"type":"keyframe_request","version":2,"device_id":"mac-device-1","session_id":"\(sessionId)","ssrc":305419896,"reason":"packet_loss"}
+        {"type":"keyframe_request","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","ssrc":305419896,"reason":"packet_loss"}
         """
         guard case .keyframeRequest(let request) = try SignalingParser.parse(keyframeJSON) else {
             return XCTFail("Expected keyframe_request")
@@ -105,7 +105,7 @@ final class SignalingParserTest: XCTestCase {
 
     func testMissingDeviceId() {
         let json = """
-        {"type":"pair_request","version":2,"device_name":"My Phone","platform":"android","token":"\(token)","device_cert_fingerprint":"\(fingerprint)"}
+        {"type":"pair_request","version":3,"device_name":"My Phone","platform":"android","token":"\(token)","device_cert_fingerprint":"\(fingerprint)"}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { error in
             XCTAssertEqual(error as? SignalingError, .missingDeviceId)
@@ -123,7 +123,7 @@ final class SignalingParserTest: XCTestCase {
 
     func testUnknownType() {
         let json = """
-        {"type":"bogus_message","version":2,"device_id":"phone-device-1","session_id":"\(sessionId)"}
+        {"type":"bogus_message","version":3,"device_id":"phone-device-1","session_id":"\(sessionId)"}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { error in
             XCTAssertEqual(error as? SignalingError, .unknownType)
@@ -132,11 +132,11 @@ final class SignalingParserTest: XCTestCase {
 
     func testRejectsSdpAndIceCandidate() {
         let offer = """
-        {"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","sdp":"v=0"}
+        {"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","sdp":"v=0"}
         """
         XCTAssertThrowsError(try SignalingParser.parse(offer))
         let ice = """
-        {"type":"ice_candidate","version":2,"device_id":"phone-device-1","session_id":"\(sessionId)","candidate":"candidate:1"}
+        {"type":"ice_candidate","version":3,"device_id":"phone-device-1","session_id":"\(sessionId)","candidate":"candidate:1"}
         """
         XCTAssertThrowsError(try SignalingParser.parse(ice)) { error in
             XCTAssertEqual(error as? SignalingError, .unknownType)
@@ -145,35 +145,54 @@ final class SignalingParserTest: XCTestCase {
 
     func testRejectsExtraFields() {
         let json = """
-        {"type":"pair_request","version":2,"device_id":"phone-device-1","device_name":"My Phone","platform":"android","token":"\(token)","device_cert_fingerprint":"\(fingerprint)","extra":"nope"}
+        {"type":"pair_request","version":3,"device_id":"phone-device-1","device_name":"My Phone","platform":"android","token":"\(token)","device_cert_fingerprint":"\(fingerprint)","extra":"nope"}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
     }
 
     func testPairResultSuccessRequiresMacName() {
         let json = """
-        {"type":"pair_result","version":2,"device_id":"phone-device-1","success":true}
+        {"type":"pair_result","version":3,"device_id":"phone-device-1","success":true}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
     }
 
     func testPairResultFailureRequiresReason() {
         let json = """
-        {"type":"pair_result","version":2,"device_id":"phone-device-1","success":false}
+        {"type":"pair_result","version":3,"device_id":"phone-device-1","success":false}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
     }
 
     func testRejectsMalformedSessionFields() {
         let badKey = """
-        {"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":\(videoJSON),"audio":\(audioJSON),"security":{"key_hex":"abcd","salt_hex":"a1b2c3d4","ssrc":1}}
+        {"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":\(videoJSON),"audio":\(audioJSON),"security":{"ssrc":0}}
         """
         XCTAssertThrowsError(try SignalingParser.parse(badKey))
         let tooFast = videoJSON.replacingOccurrences(of: "\"fps\":30", with: "\"fps\":60")
         let badVideo = """
-        {"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":\(tooFast),"audio":\(audioJSON),"security":\(securityJSON)}
+        {"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":\(tooFast),"audio":\(audioJSON),"security":\(securityJSON)}
         """
         XCTAssertThrowsError(try SignalingParser.parse(badVideo))
+        let answerMissingToken = """
+        {"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","transport":"wifi","media_port":19002,"video":\(videoJSON),"audio":\(audioJSON)}
+        """
+        XCTAssertThrowsError(try SignalingParser.parse(answerMissingToken))
+        let answerShortToken = """
+        {"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","transport":"wifi","media_port":19002,"video":\(videoJSON),"audio":\(audioJSON),"security":{"token":"short"}}
+        """
+        XCTAssertThrowsError(try SignalingParser.parse(answerShortToken))
+    }
+
+    func testParsesUnpairedDeviceFailureCode() throws {
+        let json = """
+        {"type":"connection_failed","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","code":"unpaired_device","message":"Mac does not recognise this phone. Pair again."}
+        """
+        let message = try SignalingParser.parse(json)
+        guard case .connectionFailed(let failed) = message else {
+            return XCTFail("Expected connection_failed")
+        }
+        XCTAssertEqual(failed.code, "unpaired_device")
     }
 
     func testInvalidJSON() {

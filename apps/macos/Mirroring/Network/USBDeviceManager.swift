@@ -15,6 +15,8 @@ final class USBDeviceManager: NSObject, ObservableObject {
 
     /// Port the TLSServer listens on; the adb reverse tunnel targets this port.
     static let tunnelPort: Int = TLSServer.defaultPort
+    /// Fixed port for mutual-TLS TCP media over the adb reverse USB tunnel.
+    static let usbMediaPort: Int = 18081
 
     /// A USB-attached Android device and its reverse-tunnel state.
     struct USBDevice: Identifiable, Equatable {
@@ -96,7 +98,9 @@ final class USBDeviceManager: NSObject, ObservableObject {
         }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
-            let ok = self.client.runReverse(adbPath: adbPath, serial: canonical, port: Self.tunnelPort)
+            let sigOk = self.client.runReverse(adbPath: adbPath, serial: canonical, port: Self.tunnelPort)
+            let mediaOk = self.client.runReverse(adbPath: adbPath, serial: canonical, port: Self.usbMediaPort)
+            let ok = sigOk && mediaOk
             self.stateQueue.async {
                 self.reverseSerials.insert(serial)
                 let active = !self.reverseSerials.isEmpty
@@ -105,8 +109,8 @@ final class USBDeviceManager: NSObject, ObservableObject {
                     self.updateDeviceReverse(serial: serial, active: ok)
                 }
             }
-            os_log("USBDeviceManager: reverse tcp:%d for %s (canonical %s) -> %{public}@",
-                   log: Self.log, type: .info, Self.tunnelPort, serial, canonical, ok ? "ok" : "failed")
+            os_log("USBDeviceManager: reverse tcp:%d & tcp:%d for %s (canonical %s) -> %{public}@",
+                   log: Self.log, type: .info, Self.tunnelPort, Self.usbMediaPort, serial, canonical, ok ? "ok" : "failed")
         }
     }
 
@@ -114,6 +118,7 @@ final class USBDeviceManager: NSObject, ObservableObject {
         guard let adbPath = adbPath else { return }
         let canonical = canonicalSerial(for: serial) ?? serial
         _ = client.runReverseRemove(adbPath: adbPath, serial: canonical, port: Self.tunnelPort)
+        _ = client.runReverseRemove(adbPath: adbPath, serial: canonical, port: Self.usbMediaPort)
         stateQueue.async {
             self.reverseSerials.remove(serial)
             let active = !self.reverseSerials.isEmpty

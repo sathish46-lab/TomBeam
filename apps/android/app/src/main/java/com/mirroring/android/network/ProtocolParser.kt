@@ -260,9 +260,11 @@ data class AudioParams(
 )
 
 data class SessionSecurity(
-    val keyHex: String,
-    val saltHex: String,
     val ssrc: Long,
+)
+
+data class SessionAnswerSecurity(
+    val token: String,
 )
 
 data class SessionOffer(
@@ -287,6 +289,7 @@ data class SessionAnswer(
     val mediaPort: Int,
     val video: VideoParams,
     val audio: AudioParams,
+    val security: SessionAnswerSecurity,
 ) : SignalingMessage
 
 data class KeyframeRequest(
@@ -347,10 +350,9 @@ private val stopReasons = setOf(
 private val failureCodes = setOf(
     "peer_unreachable", "media_failed", "negotiation_failed", "timeout",
     "capture_unavailable", "permission_denied", "protocol_error", "internal_error",
+    "unpaired_device",
 )
 private val keyframeReasons = setOf("packet_loss", "decode_error", "quality_change", "startup")
-private val keyHexPattern = "^[0-9a-f]{64}$".toRegex()
-private val saltHexPattern = "^[0-9a-f]{8}$".toRegex()
 private val sessionIdPattern = "^[A-Za-z0-9_-]{8,64}$".toRegex()
 
 private fun parseVideoParams(obj: Json.Obj): VideoParams {
@@ -386,7 +388,7 @@ private fun requireSessionId(obj: Json.Obj): String {
 }
 
 object ProtocolParser {
-    const val VERSION = 2
+    const val VERSION = 3
 
     fun parseSessionMessage(json: String): SignalingMessage {
         val obj = requireObject(JsonParser.parse(json))
@@ -462,11 +464,7 @@ object ProtocolParser {
             "transport", "media_port", "video", "audio", "security",
         ))
         val security = requireObjectField(obj, "security")
-        requireNoExtraFields(security, setOf("key_hex", "salt_hex", "ssrc"))
-        val keyHex = requireString(security, "key_hex")
-        if (!keyHexPattern.matches(keyHex)) throw JsonException("invalid key_hex")
-        val saltHex = requireString(security, "salt_hex")
-        if (!saltHexPattern.matches(saltHex)) throw JsonException("invalid salt_hex")
+        requireNoExtraFields(security, setOf("ssrc"))
         return SessionOffer(
             type = "session_offer",
             version = VERSION,
@@ -478,8 +476,6 @@ object ProtocolParser {
             video = parseVideoParams(requireObjectField(obj, "video")),
             audio = parseAudioParams(requireObjectField(obj, "audio")),
             security = SessionSecurity(
-                keyHex = keyHex,
-                saltHex = saltHex,
                 ssrc = requireLongInRange(security, "ssrc", 1, 4_294_967_295L),
             ),
         )
@@ -492,8 +488,12 @@ object ProtocolParser {
         requireDeviceId(obj)
         requireNoExtraFields(obj, setOf(
             "type", "version", "device_id", "session_id",
-            "transport", "media_port", "video", "audio",
+            "transport", "media_port", "video", "audio", "security",
         ))
+        val security = requireObjectField(obj, "security")
+        requireNoExtraFields(security, setOf("token"))
+        val token = requireString(security, "token")
+        if (!tokenPattern.matches(token)) throw JsonException("invalid media token")
         return SessionAnswer(
             type = "session_answer",
             version = VERSION,
@@ -503,6 +503,7 @@ object ProtocolParser {
             mediaPort = requireIntInRange(obj, "media_port", 1024, 65535),
             video = parseVideoParams(requireObjectField(obj, "video")),
             audio = parseAudioParams(requireObjectField(obj, "audio")),
+            security = SessionAnswerSecurity(token = token),
         )
     }
 

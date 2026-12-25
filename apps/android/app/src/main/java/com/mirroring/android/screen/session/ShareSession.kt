@@ -145,13 +145,6 @@ class ShareSession private constructor(
                 }
                 wasSharingBeforeLoss = false
                 state = SessionState.CONNECTING
-                if (UsbTunnelManager.isLoopback(host)) {
-                    Log.e(TAG, "TCP media requires Wi-Fi; USB loopback transport is not available yet")
-                    state = SessionState.CLOSING
-                    reportError(ShareErrorKind.ConnectionFailed, "USB media transport is not available yet")
-                    tearDown()
-                    return@execute
-                }
                 val capture = H264ScreenEncoder(
                     context = context,
                     resultCode = resultCode,
@@ -322,13 +315,14 @@ class ShareSession private constructor(
         ssrc: Long,
     ) {
         val (width, height) = H264ScreenEncoder.currentDisplaySize(context)
+        val transportType = if (UsbTunnelManager.isLoopback(host)) "usb" else "wifi"
         val payload = JSONObject()
             .put("type", "session_offer")
             .put("version", ProtocolParser.VERSION)
             .put("device_id", myDeviceId)
             .put("session_id", session)
             .put("direction", "android_to_mac")
-            .put("transport", "wifi")
+            .put("transport", transportType)
             .put("media_port", localMediaPort)
             .put("video", JSONObject()
                 .put("codec", "h264")
@@ -404,8 +398,8 @@ class ShareSession private constructor(
             Log.w(TAG, "Ignoring stale answer session=${answer.sessionId} current=$sessionId")
             return
         }
-        if (answer.transport != "wifi") {
-            failNegotiation("USB media transport is not available yet")
+        if (answer.transport != "wifi" && answer.transport != "usb") {
+            failNegotiation("Unsupported transport ${answer.transport}")
             return
         }
         if (answer.video.codec != "h264") {
@@ -413,15 +407,16 @@ class ShareSession private constructor(
             return
         }
         // Android is the TCP media client: connect to Mac's media port from the answer.
-        // Use mediaHost (Mac LAN IP), not host (signaling host which may be 127.0.0.1 via USB).
+        // For USB, connect over the adb reverse tunnel on 127.0.0.1.
         val generation = mediaGeneration
-        if (mediaHost.isEmpty()) {
-            failNegotiation("No Wi-Fi media host available — USB media transport is not supported")
+        val targetMediaHost = if (answer.transport == "usb") "127.0.0.1" else mediaHost
+        if (targetMediaHost.isEmpty()) {
+            failNegotiation("No media host available for ${answer.transport}")
             return
         }
-        Log.d(TAG, "Media connect to mediaHost=$mediaHost port=${answer.mediaPort}")
+        Log.i(TAG, "MEDIA_STEP 3/8 media port and host chosen host=$targetMediaHost port=${answer.mediaPort}")
         val newTransport = TcpMediaTransport(
-            host = mediaHost,
+            host = targetMediaHost,
             port = answer.mediaPort,
             pinnedFingerprintSha256 = pinnedFingerprintSha256,
             keyManagers = keyManagers,

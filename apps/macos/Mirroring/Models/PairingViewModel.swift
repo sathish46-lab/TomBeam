@@ -132,9 +132,9 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     /// Called by the TLS server when a session message arrives from a paired client.
     func server(_ server: TLSServer,
                 didReceiveSessionMessage text: String,
-                from deviceId: String,
+                from fingerprint: String,
                 remoteHost: String?) {
-        sessionHandler?.handleSignalingMessage(text, from: deviceId, remoteHost: remoteHost)
+        sessionHandler?.handleSignalingMessage(text, from: fingerprint, remoteHost: remoteHost)
     }
 
     func generateCode() {

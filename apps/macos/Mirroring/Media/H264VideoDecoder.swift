@@ -33,6 +33,7 @@ final class H264VideoDecoder {
     private var lastKeyframeRequestMs: Int64 = 0
     private var lastDecodeErrorMs: Int64 = 0
     private var lastDisplayedSize: CGSize = .zero
+    private var sessionNeedsRebuild = false
 
     var onDecodedFrame: ((CMSampleBuffer, CGSize) -> Void)?
     var onVideoSizeChanged: ((CGSize) -> Void)?   // new: MTKView resizes aspect ratio
@@ -73,8 +74,12 @@ final class H264VideoDecoder {
         guard !stopped else { return }
         for nal in frame.nals {
             switch H264Nal.type(nal) {
-            case 7: sps = nal
-            case 8: pps = nal
+            case 7:
+                if sps != nal { sessionNeedsRebuild = true }
+                sps = nal
+            case 8:
+                if pps != nal { sessionNeedsRebuild = true }
+                pps = nal
             default: break
             }
         }
@@ -83,12 +88,18 @@ final class H264VideoDecoder {
                 requestKeyframe()
                 return
             }
-            if formatDescription == nil || !hasCurrentParameterSets(sps: sps, pps: pps) {
+            if formatDescription == nil || sessionNeedsRebuild || !hasCurrentParameterSets(sps: sps, pps: pps) {
                 if !rebuildSession(sps: sps, pps: pps) {
                     requestKeyframe()
                     return
                 }
+                sessionNeedsRebuild = false
             }
+        } else if sessionNeedsRebuild {
+            // Parameter sets changed (e.g. live resize/rotation); wait for the next IDR
+            // instead of feeding new-resolution P-frames into the old decoder session.
+            requestKeyframe()
+            return
         }
         guard let session, let formatDescription else {
             requestKeyframe()

@@ -135,8 +135,11 @@ final class TcpMediaReceiver {
         tcp.noDelay = true
         let parameters = NWParameters(tls: tls, tcp: tcp)
 
+        let listenPort: NWEndpoint.Port = (offer.transport == "usb")
+            ? (NWEndpoint.Port(rawValue: UInt16(USBDeviceManager.usbMediaPort)) ?? .any)
+            : .any
         do {
-            let newListener = try NWListener(using: parameters, on: .any)
+            let newListener = try NWListener(using: parameters, on: listenPort)
             listener = newListener
             os_log("TcpMediaReceiver: MEDIA_STEP 4/8 TLS listener created",
                    log: Self.log, type: .info)
@@ -182,7 +185,7 @@ final class TcpMediaReceiver {
             version: SignalingParser.version,
             deviceId: CertificateStore.deviceId,
             sessionId: offer.sessionId,
-            transport: "wifi",
+            transport: offer.transport == "usb" ? "usb" : "wifi",
             mediaPort: Int(port),
             video: offer.video,
             audio: offer.audio,

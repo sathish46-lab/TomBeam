@@ -2,6 +2,8 @@
 
 Last updated: 2026-12-23
 
+**Note:** These results predate Phase S1. Wi-Fi media is now mutual-TLS TCP with protocol v3 and a per-session single-use media token. UDP/WebRTC/USB-media results below are void until re-run against the TCP/TLS media path.
+
 ## Build & unit test results
 
 | Test | Result | Notes |

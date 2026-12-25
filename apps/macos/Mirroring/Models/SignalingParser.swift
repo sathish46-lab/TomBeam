@@ -1,6 +1,6 @@
 import Foundation
 
-/// Strict parser for the v2 signaling envelope (shared/protocol/signaling-schema.json).
+/// Strict parser for the v3 signaling envelope (shared/protocol/signaling-schema.json).
 /// Rejects unknown type, wrong version, missing device_id, and extra fields.
 enum SignalingError: Error, Equatable {
     case invalidJSON, notAnObject, unknownType, wrongVersion, missingDeviceId
@@ -79,9 +79,11 @@ struct AudioParams: Equatable {
 }
 
 struct SessionSecurity: Equatable {
-    let keyHex: String
-    let saltHex: String
     let ssrc: UInt32
+}
+
+struct SessionAnswerSecurity: Equatable {
+    let token: String
 }
 
 struct SessionOffer: Equatable {
@@ -106,6 +108,7 @@ struct SessionAnswer: Equatable {
     let mediaPort: Int
     let video: VideoParams
     let audio: AudioParams
+    let security: SessionAnswerSecurity
 
     var jsonObject: [String: Any] {
         [
@@ -117,6 +120,7 @@ struct SessionAnswer: Equatable {
             "media_port": mediaPort,
             "video": video.jsonObject,
             "audio": audio.jsonObject,
+            "security": ["token": security.token],
         ]
     }
 }
@@ -188,10 +192,11 @@ struct ConnectionFailed: Equatable {
 }
 
 enum SignalingParser {
-    static let version = 2
+    static let version = 3
 
     private static let directions: Set<String> = ["android_to_mac", "mac_to_android"]
     private static let transports: Set<String> = ["wifi", "usb"]
+    private static let mediaTokenPattern = "^[A-Za-z0-9_-]{32,256}$"
     private static let videoCodecs: Set<String> = ["h264", "hevc"]
     private static let videoProfiles: Set<String> = ["constrained_baseline", "baseline", "main"]
     private static let audioCodecs: Set<String> = ["aac_lc"]
@@ -203,6 +208,7 @@ enum SignalingParser {
     private static let failureCodes: Set<String> = [
         "peer_unreachable", "media_failed", "negotiation_failed", "timeout",
         "capture_unavailable", "permission_denied", "protocol_error", "internal_error",
+        "unpaired_device",
     ]
     private static let pairFailureReasons: Set<String> = [
         "invalid_token", "expired_token", "too_many_attempts",
@@ -323,11 +329,7 @@ enum SignalingParser {
         let video = try parseVideo(try object(json, "video"))
         let audio = try parseAudio(try object(json, "audio"))
         let securityJSON = try object(json, "security")
-        try rejectExtra(securityJSON, allowed: Set(["key_hex", "salt_hex", "ssrc"]))
-        let keyHex = try string(securityJSON, "key_hex")
-        guard matches(keyHex, "^[0-9a-f]{64}$") else { throw SignalingError.invalidField("key_hex") }
-        let saltHex = try string(securityJSON, "salt_hex")
-        guard matches(saltHex, "^[0-9a-f]{8}$") else { throw SignalingError.invalidField("salt_hex") }
+        try rejectExtra(securityJSON, allowed: Set(["ssrc"]))
         guard let ssrcValue = int(securityJSON["ssrc"]), (1...0xFFFF_FFFF).contains(ssrcValue) else {
             throw SignalingError.invalidField("ssrc")
         }
@@ -340,15 +342,19 @@ enum SignalingParser {
             mediaPort: mediaPort,
             video: video,
             audio: audio,
-            security: SessionSecurity(keyHex: keyHex, saltHex: saltHex, ssrc: UInt32(ssrcValue))
+            security: SessionSecurity(ssrc: UInt32(ssrcValue))
         ))
     }
 
     private static func parseSessionAnswer(_ json: [String: Any]) throws -> SignalingMessage {
         try rejectExtra(json, allowed: Set([
             "type", "version", "device_id", "session_id",
-            "transport", "media_port", "video", "audio",
+            "transport", "media_port", "video", "audio", "security",
         ]))
+        let securityJSON = try object(json, "security")
+        try rejectExtra(securityJSON, allowed: Set(["token"]))
+        let token = try string(securityJSON, "token")
+        guard matches(token, mediaTokenPattern) else { throw SignalingError.invalidField("token") }
         return .sessionAnswer(SessionAnswer(
             version: version,
             deviceId: json["device_id"] as! String,
@@ -356,7 +362,8 @@ enum SignalingParser {
             transport: try enumString(json, "transport", allowed: transports),
             mediaPort: try intInRange(json, "media_port", 1024...65535),
             video: try parseVideo(try object(json, "video")),
-            audio: try parseAudio(try object(json, "audio"))
+            audio: try parseAudio(try object(json, "audio")),
+            security: SessionAnswerSecurity(token: token)
         ))
     }
 

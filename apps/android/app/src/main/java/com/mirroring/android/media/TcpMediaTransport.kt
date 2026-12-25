@@ -47,7 +47,7 @@ class TcpMediaTransport(
         const val MAX_NAL_LEN = 4_000_000
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 5_000
-        const val MAX_QUEUED_FRAMES = 2
+        const val MAX_QUEUED_FRAMES = 1
         const val DROP_SYNC_INTERVAL_MS = 500L
 
         fun readLong(bytes: ByteArray, offset: Int = 0): Long {

@@ -16,10 +16,10 @@ class ProtocolParserTest {
 
     @Test
     fun parseValidPairRequest() {
-        val json = """{"type":"pair_request","version":2,"device_id":"phone-device-1","device_name":"Pixel 8","platform":"android","token":"$token","device_cert_fingerprint":"$fingerprint"}"""
+        val json = """{"type":"pair_request","version":3,"device_id":"phone-device-1","device_name":"Pixel 8","platform":"android","token":"$token","device_cert_fingerprint":"$fingerprint"}"""
         val req = ProtocolParser.parsePairRequest(json)
         assertEquals("pair_request", req.type)
-        assertEquals(2, req.version)
+        assertEquals(3, req.version)
         assertEquals("phone-device-1", req.deviceId)
         assertEquals("Pixel 8", req.deviceName)
         assertEquals("android", req.platform)
@@ -29,7 +29,7 @@ class ProtocolParserTest {
 
     @Test
     fun parseValidPairRequestWithCheckCode() {
-        val json = """{"type":"pair_request","version":2,"device_id":"phone-device-1","device_name":"Pixel 8","platform":"android","token":"189332574","device_cert_fingerprint":"$fingerprint"}"""
+        val json = """{"type":"pair_request","version":3,"device_id":"phone-device-1","device_name":"Pixel 8","platform":"android","token":"189332574","device_cert_fingerprint":"$fingerprint"}"""
         val req = ProtocolParser.parsePairRequest(json)
         assertEquals("189332574", req.token)
     }
@@ -48,25 +48,25 @@ class ProtocolParserTest {
 
     @Test
     fun rejectMissingDeviceId() {
-        val json = """{"type":"pair_request","version":2,"device_name":"Pixel","platform":"android","token":"$token","device_cert_fingerprint":"$fingerprint"}"""
+        val json = """{"type":"pair_request","version":3,"device_name":"Pixel","platform":"android","token":"$token","device_cert_fingerprint":"$fingerprint"}"""
         assertFailsWith<Exception> { ProtocolParser.parsePairRequest(json) }
     }
 
     @Test
     fun rejectExtraFields() {
-        val json = """{"type":"pair_request","version":2,"device_id":"phone-device-1","device_name":"Pixel","platform":"android","token":"$token","device_cert_fingerprint":"$fingerprint","zzz":1}"""
+        val json = """{"type":"pair_request","version":3,"device_id":"phone-device-1","device_name":"Pixel","platform":"android","token":"$token","device_cert_fingerprint":"$fingerprint","zzz":1}"""
         assertFailsWith<Exception> { ProtocolParser.parsePairRequest(json) }
     }
 
     @Test
     fun rejectMissingFingerprint() {
-        val json = """{"type":"pair_request","version":2,"device_id":"phone-device-1","device_name":"Pixel","platform":"android","token":"$token"}"""
+        val json = """{"type":"pair_request","version":3,"device_id":"phone-device-1","device_name":"Pixel","platform":"android","token":"$token"}"""
         assertFailsWith<Exception> { ProtocolParser.parsePairRequest(json) }
     }
 
     @Test
     fun parseValidPairResultSuccess() {
-        val json = """{"type":"pair_result","version":2,"device_id":"phone-device-1","success":true,"mac_name":"My Mac"}"""
+        val json = """{"type":"pair_result","version":3,"device_id":"phone-device-1","success":true,"mac_name":"My Mac"}"""
         val res = ProtocolParser.parsePairResult(json)
         assertTrue(res.success)
         assertEquals("My Mac", res.macName)
@@ -75,7 +75,7 @@ class ProtocolParserTest {
 
     @Test
     fun parseValidPairResultFailure() {
-        val json = """{"type":"pair_result","version":2,"device_id":"phone-device-1","success":false,"reason":"expired_token"}"""
+        val json = """{"type":"pair_result","version":3,"device_id":"phone-device-1","success":false,"reason":"expired_token"}"""
         val res = ProtocolParser.parsePairResult(json)
         assertFalse(res.success)
         assertEquals("expired_token", res.reason)
@@ -84,19 +84,19 @@ class ProtocolParserTest {
 
     @Test
     fun pairResultSuccessRequiresMacName() {
-        val json = """{"type":"pair_result","version":2,"device_id":"phone-device-1","success":true}"""
+        val json = """{"type":"pair_result","version":3,"device_id":"phone-device-1","success":true}"""
         assertFailsWith<Exception> { ProtocolParser.parsePairResult(json) }
     }
 
     @Test
     fun pairResultFailureRequiresReason() {
-        val json = """{"type":"pair_result","version":2,"device_id":"phone-device-1","success":false}"""
+        val json = """{"type":"pair_result","version":3,"device_id":"phone-device-1","success":false}"""
         assertFailsWith<Exception> { ProtocolParser.parsePairResult(json) }
     }
 
     @Test
     fun pairResultRejectsExtraFields() {
-        val json = """{"type":"pair_result","version":2,"device_id":"phone-device-1","success":true,"mac_name":"My Mac","extra":1}"""
+        val json = """{"type":"pair_result","version":3,"device_id":"phone-device-1","success":true,"mac_name":"My Mac","extra":1}"""
         assertFailsWith<Exception> { ProtocolParser.parsePairResult(json) }
     }
 
@@ -149,7 +149,7 @@ class ProtocolParserTest {
 
     @Test
     fun parseValidSessionOffer() {
-        val json = """{"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson,"security":{"key_hex":"$keyHex","salt_hex":"$saltHex","ssrc":305419896}}"""
+        val json = """{"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson,"security":{"ssrc":305419896}}"""
         val offer = ProtocolParser.parseSessionOffer(json)
         assertEquals("session-1234", offer.sessionId)
         assertEquals("android_to_mac", offer.direction)
@@ -159,62 +159,76 @@ class ProtocolParserTest {
         assertEquals(1080, offer.video.width)
         assertEquals(6_000_000, offer.video.bitrateBps)
         assertEquals("aac_lc", offer.audio.codec)
-        assertEquals(keyHex, offer.security.keyHex)
-        assertEquals(saltHex, offer.security.saltHex)
         assertEquals(305419896L, offer.security.ssrc)
     }
 
     @Test
     fun parseValidSessionAnswer() {
-        val json = """{"type":"session_answer","version":2,"device_id":"mac-device-1","session_id":"session-1234","transport":"wifi","media_port":19002,"video":$videoJson,"audio":$audioJson}"""
+        val json = """{"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"session-1234","transport":"wifi","media_port":19002,"video":$videoJson,"audio":$audioJson,"security":{"token":"$token"}}"""
         val answer = ProtocolParser.parseSessionAnswer(json)
         assertEquals("session-1234", answer.sessionId)
         assertEquals(19002, answer.mediaPort)
         assertEquals("h264", answer.video.codec)
+        assertEquals(token, answer.security.token)
+    }
+
+    @Test
+    fun rejectSessionAnswerMissingMediaToken() {
+        val json = """{"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"session-1234","transport":"wifi","media_port":19002,"video":$videoJson,"audio":$audioJson}"""
+        assertFailsWith<Exception> { ProtocolParser.parseSessionAnswer(json) }
+        val shortToken = """{"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"session-1234","transport":"wifi","media_port":19002,"video":$videoJson,"audio":$audioJson,"security":{"token":"short"}}"""
+        assertFailsWith<Exception> { ProtocolParser.parseSessionAnswer(shortToken) }
+        val extraSecurity = """{"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"session-1234","transport":"wifi","media_port":19002,"video":$videoJson,"audio":$audioJson,"security":{"token":"$token","extra":1}}"""
+        assertFailsWith<Exception> { ProtocolParser.parseSessionAnswer(extraSecurity) }
     }
 
     @Test
     fun parseValidKeyframeRequestAndLifecycle() {
         val keyframe = ProtocolParser.parseKeyframeRequest(
-            """{"type":"keyframe_request","version":2,"device_id":"mac-device-1","session_id":"session-1234","ssrc":305419896,"reason":"packet_loss"}"""
+            """{"type":"keyframe_request","version":3,"device_id":"mac-device-1","session_id":"session-1234","ssrc":305419896,"reason":"packet_loss"}"""
         )
         assertEquals("packet_loss", keyframe.reason)
         assertEquals(305419896L, keyframe.ssrc)
 
         val stopped = ProtocolParser.parseSessionStopped(
-            """{"type":"session_stopped","version":2,"device_id":"phone-device-1","session_id":"session-1234","reason":"user_stopped"}"""
+            """{"type":"session_stopped","version":3,"device_id":"phone-device-1","session_id":"session-1234","reason":"user_stopped"}"""
         )
         assertEquals("user_stopped", stopped.reason)
 
         val failed = ProtocolParser.parseConnectionFailed(
-            """{"type":"connection_failed","version":2,"device_id":"mac-device-1","session_id":"session-1234","code":"media_failed","message":"Media did not start."}"""
+            """{"type":"connection_failed","version":3,"device_id":"mac-device-1","session_id":"session-1234","code":"media_failed","message":"Media did not start."}"""
         )
         assertEquals("media_failed", failed.code)
         assertEquals("Media did not start.", failed.message)
+
+        val unpaired = ProtocolParser.parseConnectionFailed(
+            """{"type":"connection_failed","version":3,"device_id":"mac-device-1","session_id":"session-1234","code":"unpaired_device","message":"Mac does not recognise this phone. Pair again."}"""
+        )
+        assertEquals("unpaired_device", unpaired.code)
     }
 
     @Test
     fun rejectV1AndSdpInSessionMessages() {
         val sdpOffer = """{"type":"session_offer","version":1,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","sdp":"v=0"}"""
         assertFailsWith<Exception> { ProtocolParser.parseSessionOffer(sdpOffer) }
-        val sdpV2 = """{"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","sdp":"v=0"}"""
+        val sdpV2 = """{"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","sdp":"v=0"}"""
         assertFailsWith<Exception> { ProtocolParser.parseSessionOffer(sdpV2) }
     }
 
     @Test
     fun rejectMalformedSessionOfferFields() {
-        val missingSecurity = """{"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson}"""
+        val missingSecurity = """{"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson}"""
         assertFailsWith<Exception> { ProtocolParser.parseSessionOffer(missingSecurity) }
-        val badKey = """{"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson,"security":{"key_hex":"abcd","salt_hex":"$saltHex","ssrc":1}}"""
+        val badKey = """{"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson,"security":{"key_hex":"abcd","salt_hex":"$saltHex","ssrc":1}}"""
         assertFailsWith<Exception> { ProtocolParser.parseSessionOffer(badKey) }
         val badFps = videoJson.replace("\"fps\":30", "\"fps\":60")
-        val tooFast = """{"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$badFps,"audio":$audioJson,"security":{"key_hex":"$keyHex","salt_hex":"$saltHex","ssrc":1}}"""
+        val tooFast = """{"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$badFps,"audio":$audioJson,"security":{"key_hex":"$keyHex","salt_hex":"$saltHex","ssrc":1}}"""
         assertFailsWith<Exception> { ProtocolParser.parseSessionOffer(tooFast) }
     }
 
     @Test
     fun parseSessionMessageDispatch() {
-        val json = """{"type":"session_offer","version":2,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson,"security":{"key_hex":"$keyHex","salt_hex":"$saltHex","ssrc":305419896}}"""
+        val json = """{"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson,"security":{"ssrc":305419896}}"""
         val message = ProtocolParser.parseSessionMessage(json)
         assertTrue(message is com.mirroring.android.network.SessionOffer)
     }

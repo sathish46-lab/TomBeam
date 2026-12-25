@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mirroring.local/schema/signaling-v2.json",
-  "title": "Mirroring signaling message (version 2)",
-  "description": "JSON over pinned-TLS WebSocket (wss) signaling between the Android client and the macOS server. Pairing is QR based (certificate fingerprint + one-time token). Session messages negotiate raw encrypted UDP media (H.264/HEVC) without SDP or ICE. Every message has type, version and device_id; session messages add session_id. Key material is sent only over TLS and must never be logged.",
+  "$id": "https://mirroring.local/schema/signaling-v3.json",
+  "title": "Mirroring signaling message (version 3)",
+  "description": "JSON over pinned-TLS WebSocket (wss) signaling between the Android client and the macOS server. Pairing is QR based (certificate fingerprint + one-time token). Session messages negotiate raw H.264 over mutual-TLS TCP media without SDP or ICE. Every message has type, version and device_id; session messages add session_id. Session tokens are sent only over TLS and must never be logged.",
   "$ref": "#/$defs/message",
   "$defs": {
     "device_id": {
@@ -39,23 +39,18 @@
     "transport": {
       "type": "string",
       "enum": ["wifi", "usb"],
-      "description": "wifi uses encrypted UDP on the LAN; usb uses the adb tunnel."
+      "description": "wifi uses mutual-TLS TCP on the LAN; usb uses the adb tunnel."
     },
     "media_port": {
       "type": "integer",
       "minimum": 1024,
       "maximum": 65535,
-      "description": "Local UDP port the peer binds for media and media control packets."
+      "description": "TCP port the receiver binds for the mutual-TLS media connection."
     },
-    "key_hex": {
+    "media_token": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$",
-      "description": "Per-session AES-256-GCM key as 64 lowercase hex characters. Never log."
-    },
-    "salt_hex": {
-      "type": "string",
-      "pattern": "^[0-9a-f]{8}$",
-      "description": "Per-session 32-bit nonce salt as 8 lowercase hex characters."
+      "pattern": "^[A-Za-z0-9_-]{32,256}$",
+      "description": "Single-use per-session media token. Sent only in session_answer over TLS; never log."
     },
     "ssrc": {
       "type": "integer",
@@ -140,16 +135,23 @@
     "security": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["key_hex", "salt_hex", "ssrc"],
-      "description": "Per-session media encryption material sent only in session_offer over TLS.",
+      "required": ["ssrc"],
+      "description": "Media stream identifier sent in session_offer.",
       "properties": {
-        "key_hex": { "$ref": "#/$defs/key_hex" },
-        "salt_hex": { "$ref": "#/$defs/salt_hex" },
         "ssrc": { "$ref": "#/$defs/ssrc" }
       }
     },
+    "answer_security": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["token"],
+      "description": "Single-use media authorization token for this session and the authenticated phone certificate.",
+      "properties": {
+        "token": { "$ref": "#/$defs/media_token" }
+      }
+    },
     "version": {
-      "const": 2
+      "const": 3
     },
     "message": {
       "oneOf": [
@@ -267,7 +269,7 @@
     },
     "session_offer": {
       "title": "session_offer",
-      "description": "Sender proposes a raw media session. transport/media_port/security are for the sender's UDP socket; the receiver answers with its own media_port.",
+      "description": "Sender proposes a raw media session. The receiver answers with its own TCP media_port and a single-use media token.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "version", "device_id", "session_id", "direction", "transport", "media_port", "video", "audio", "security"],
@@ -286,10 +288,10 @@
     },
     "session_answer": {
       "title": "session_answer",
-      "description": "Receiver accepts or narrows the offered media parameters and reports its own media UDP port.",
+      "description": "Receiver accepts or narrows the offered media parameters, reports its own mutual-TLS TCP media port and issues a single-use media token.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "version", "device_id", "session_id", "transport", "media_port", "video", "audio"],
+      "required": ["type", "version", "device_id", "session_id", "transport", "media_port", "video", "audio", "security"],
       "properties": {
         "type": { "const": "session_answer" },
         "version": { "$ref": "#/$defs/version" },
@@ -298,7 +300,8 @@
         "transport": { "$ref": "#/$defs/transport" },
         "media_port": { "$ref": "#/$defs/media_port" },
         "video": { "$ref": "#/$defs/video" },
-        "audio": { "$ref": "#/$defs/audio" }
+        "audio": { "$ref": "#/$defs/audio" },
+        "security": { "$ref": "#/$defs/answer_security" }
       }
     },
     "keyframe_request": {
@@ -374,7 +377,8 @@
             "capture_unavailable",
             "permission_denied",
             "protocol_error",
-            "internal_error"
+            "internal_error",
+            "unpaired_device"
           ]
         },
         "message": { "type": "string", "minLength": 1, "maxLength": 256 }
