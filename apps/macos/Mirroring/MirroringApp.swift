@@ -12,10 +12,10 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     var receiver: MirroringSessionReceiver?
     weak var videoSink: VideoSink?
 
-    /// Callbacks for sending v2 signaling messages back to the phone via TLS.
-    var onAnswer: ((SessionAnswer) -> Void)?
-    var onKeyframeRequest: ((KeyframeRequest) -> Void)?
-    var onConnectionFailed: ((ConnectionFailed) -> Void)?
+    /// Callbacks for sending v3 signaling messages back to the authenticated phone via TLS.
+    var onAnswer: ((SessionAnswer, String) -> Void)?
+    var onKeyframeRequest: ((KeyframeRequest, String) -> Void)?
+    var onConnectionFailed: ((ConnectionFailed, String) -> Void)?
     var onStats: ((Int, Double, Int, Int) -> Void)? // fps, bitrateMbps, rttMs, framesPerSecond
     var onConnectionLost: (() -> Void)?
 
@@ -166,13 +166,16 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     }
 
     /// Called by the TLS server when a session signaling message arrives.
-    func handleSignalingMessage(_ text: String, from deviceId: String, remoteHost: String? = nil) {
+    /// `peerFingerprint` comes from the authenticated signaling TLS handshake.
+    func handleSignalingMessage(_ text: String, from peerFingerprint: String, remoteHost: String? = nil) {
         DispatchQueue.main.async { [weak self] in
-            self?.processSignalingMessage(text, remoteHost: remoteHost)
+            self?.processSignalingMessage(text, peerFingerprint: peerFingerprint, remoteHost: remoteHost)
         }
     }
 
-    private func processSignalingMessage(_ text: String, remoteHost: String?) {
+    private func processSignalingMessage(_ text: String,
+                                         peerFingerprint: String,
+                                         remoteHost: String?) {
         let message: SignalingMessage
         do {
             message = try SignalingParser.parse(text)
@@ -193,18 +196,34 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
                     code: "negotiation_failed",
                     message: "Unsupported session direction."
                 )
-                onConnectionFailed?(failure)
+                onConnectionFailed?(failure, peerFingerprint)
+                return
+            }
+            guard PairingViewModel.isValidDeviceIdentity(
+                deviceId: offer.deviceId,
+                fingerprint: peerFingerprint
+            ) else {
+                os_log("MirroringSessionHandler: offer device_id does not match authenticated certificate",
+                       log: Self.log, type: .error)
+                let failure = ConnectionFailed(
+                    version: SignalingParser.version,
+                    deviceId: CertificateStore.deviceId,
+                    sessionId: offer.sessionId,
+                    code: "negotiation_failed",
+                    message: "Phone identity does not match its certificate."
+                )
+                onConnectionFailed?(failure, peerFingerprint)
                 return
             }
             connectionMode = offer.transport == "wifi" ? .wifi : .usb
             sessionId = offer.sessionId
-            let newReceiver = makeReceiver()
+            let newReceiver = makeReceiver(peerFingerprint: peerFingerprint)
             receiver = newReceiver
             sessionGeneration += 1
             receiverState = .connecting
             debugStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
             startConnectingTimeout()
-            newReceiver.start(offer: offer, remoteHost: remoteHost)
+            newReceiver.start(offer: offer, remoteHost: remoteHost, peerFingerprint: peerFingerprint)
         case .sessionStopped(let stopped):
             os_log("MirroringSessionHandler: session stopped by peer session=%{public}@ reason=%{public}@",
                    log: Self.log, type: .info, stopped.sessionId, stopped.reason)
@@ -228,17 +247,22 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         }
     }
 
-    private func makeReceiver() -> MirroringSessionReceiver {
+    private func makeReceiver(peerFingerprint: String) -> MirroringSessionReceiver {
         let created = MirroringSessionReceiver()
         created.onAnswer = { [weak self] answer in
-            self?.onAnswer?(answer)
+            self?.onAnswer?(answer, peerFingerprint)
         }
         created.onKeyframeRequest = { [weak self] request in
-            self?.onKeyframeRequest?(request)
+            self?.onKeyframeRequest?(request, peerFingerprint)
         }
         created.onConnectionFailed = { [weak self] failedSessionId, code, message in
             DispatchQueue.main.async {
-                self?.handleReceiverFailure(sessionId: failedSessionId, code: code, message: message)
+                self?.handleReceiverFailure(
+                    sessionId: failedSessionId,
+                    peerFingerprint: peerFingerprint,
+                    code: code,
+                    message: message
+                )
             }
         }
         created.onStats = { [weak self] fps, bitrateMbps, rttMs, framesPerSecond in
@@ -255,7 +279,10 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         return created
     }
 
-    private func handleReceiverFailure(sessionId failedSessionId: String, code: String, message: String) {
+    private func handleReceiverFailure(sessionId failedSessionId: String,
+                                       peerFingerprint: String,
+                                       code: String,
+                                       message: String) {
         let failure = ConnectionFailed(
             version: SignalingParser.version,
             deviceId: CertificateStore.deviceId,
@@ -263,7 +290,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
             code: code,
             message: message
         )
-        onConnectionFailed?(failure)
+        onConnectionFailed?(failure, peerFingerprint)
         goIdle()
     }
 
@@ -451,6 +478,7 @@ struct MirroringApp: App {
     var body: some Scene {
         WindowGroup {
             MainWindowView()
+                .background(WindowFramePersistence(key: "MirroringMainWindowFrame"))
         }
         .defaultSize(width: 760, height: 520)
         .defaultPosition(.center)
@@ -461,6 +489,7 @@ struct MirroringApp: App {
 
         Window("Mirroring", id: "mirroring") {
             MirroringWindowHost()
+                .background(WindowFramePersistence(key: "MirroringVideoWindowFrame"))
         }
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)

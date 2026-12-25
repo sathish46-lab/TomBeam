@@ -66,7 +66,6 @@ struct MirroringWindowView: View {
     private var floatingHUD: some View {
         VStack(spacing: 0) {
             HUDStatusPill()
-            HUDControlRow()
             Spacer()
         }
         .padding(12)
@@ -258,54 +257,6 @@ private struct HUDStatusPill: View {
     }
 }
 
-/// Resolution + bitrate selectors that dispatch the 0x02 TCP control packet.
-private struct HUDControlRow: View {
-    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text("Edge").font(.mirroringCaption).foregroundStyle(palette.textSecondary)
-            Picker("Resolution", selection: Binding(
-                get: { sessionHandler.preferredMaxEdge },
-                set: { value in
-                    sessionHandler.preferredMaxEdge = value
-                    sessionHandler.sendControl(maxEdge: value, bitrateMbps: sessionHandler.preferredBitrateMbps)
-                }
-            )) {
-                Text("Native").tag(0)
-                Text("720p").tag(720)
-                Text("900p").tag(900)
-                Text("1080p").tag(1080)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 260)
-
-            Text("Bitrate").font(.mirroringCaption).foregroundStyle(palette.textSecondary)
-            Picker("Bitrate", selection: Binding(
-                get: { sessionHandler.preferredBitrateMbps },
-                set: { value in
-                    sessionHandler.preferredBitrateMbps = value
-                    sessionHandler.sendControl(maxEdge: sessionHandler.preferredMaxEdge, bitrateMbps: value)
-                }
-            )) {
-                Text("6M").tag(6)
-                Text("8M").tag(8)
-                Text("12M").tag(12)
-                Text("16M").tag(16)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 180)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            Color(hex: 0x0B0D12).opacity(0.75),
-            in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
-        )
-    }
-}
-
 /// Renders decoded H.264 frames via Metal.
 struct MetalRendererView: NSViewRepresentable {
     @EnvironmentObject private var sessionHandler: MirroringSessionHandler
@@ -371,12 +322,40 @@ private struct WindowAspectRatioLock: NSViewRepresentable {
 }
 
 private let windowLog = OSLog(subsystem: "com.mirroring.macos", category: "MirroringWindow")
+private let mirroringWindowFrameKey = "MirroringVideoWindowFrame"
 
 private func fitWindowContent(_ window: NSWindow, aspectRatio: CGFloat) {
     guard aspectRatio.isFinite, aspectRatio > 0 else { return }
     let visible = (window.screen ?? NSScreen.main)?.visibleFrame
     let maxWidth = max(240, (visible?.width ?? 1280) - 80)
     let maxHeight = max(240, (visible?.height ?? 900) - 80)
+
+    if let saved = UserDefaults.standard.string(forKey: mirroringWindowFrameKey),
+       !saved.isEmpty {
+        let currentContent = window.contentRect(forFrameRect: window.frame).size
+        var contentWidth = min(max(240, currentContent.width), maxWidth)
+        var contentHeight = contentWidth / aspectRatio
+        if contentHeight > maxHeight {
+            contentHeight = maxHeight
+            contentWidth = contentHeight * aspectRatio
+        }
+        var frame = window.frameRect(forContentRect: NSRect(
+            x: 0, y: 0, width: contentWidth, height: contentHeight
+        ))
+        // Keep the user's current top-left origin, clamped to the visible screen.
+        let currentTopY = window.frame.maxY
+        frame.origin.x = window.frame.origin.x
+        frame.origin.y = currentTopY - frame.height
+        if let visible {
+            frame.origin.x = min(max(visible.minX, frame.origin.x), max(visible.minX, visible.maxX - frame.width))
+            frame.origin.y = min(max(visible.minY, frame.origin.y), max(visible.minY, visible.maxY - frame.height))
+        }
+        window.setFrame(frame, display: true)
+        os_log("MirroringWindowView: kept user origin with aspect %{public}.3f content=%{public}.0fx%{public}.0f",
+               log: windowLog, type: .info, aspectRatio, contentWidth, contentHeight)
+        return
+    }
+
     var contentWidth = maxWidth
     var contentHeight = contentWidth / aspectRatio
     if contentHeight > maxHeight {
@@ -393,6 +372,72 @@ private func fitWindowContent(_ window: NSWindow, aspectRatio: CGFloat) {
     window.setFrame(frame, display: true)
     os_log("MirroringWindowView: fit to aspect %{public}.3f content=%{public}.0fx%{public}.0f",
            log: windowLog, type: .info, aspectRatio, contentWidth, contentHeight)
+}
+
+/// Persists and restores an NSWindow's frame (position + size) in UserDefaults.
+struct WindowFramePersistence: NSViewRepresentable {
+    let key: String
+
+    func makeNSView(context: Context) -> NSView {
+        let view = PersistenceView()
+        view.key = key
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? PersistenceView)?.key = key
+    }
+
+    final class PersistenceView: NSView {
+        var key: String = ""
+        private weak var observedWindow: NSWindow?
+        private var observers: [NSObjectProtocol] = []
+
+        deinit {
+            tearDownObservers()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else {
+                tearDownObservers()
+                return
+            }
+            guard observedWindow !== window else { return }
+            tearDownObservers()
+            observedWindow = window
+            restoreFrame(for: window)
+
+            let center = NotificationCenter.default
+            let save: (Notification) -> Void = { [weak self, weak window] _ in
+                guard let self, let window, !self.key.isEmpty else { return }
+                UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: self.key)
+            }
+            observers.append(center.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main, using: save))
+            observers.append(center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main, using: save))
+        }
+
+        private func restoreFrame(for window: NSWindow) {
+            guard !key.isEmpty,
+                  let saved = UserDefaults.standard.string(forKey: key),
+                  !saved.isEmpty else { return }
+            var rect = NSRectFromString(saved)
+            guard rect.width >= 120, rect.height >= 120 else { return }
+            if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+                rect.size.width = min(rect.width, visible.width)
+                rect.size.height = min(rect.height, visible.height)
+                rect.origin.x = min(max(visible.minX, rect.origin.x), max(visible.minX, visible.maxX - rect.width))
+                rect.origin.y = min(max(visible.minY, rect.origin.y), max(visible.minY, visible.maxY - rect.height))
+            }
+            window.setFrame(rect, display: true)
+        }
+
+        private func tearDownObservers() {
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            observers.removeAll()
+            observedWindow = nil
+        }
+    }
 }
 
 private let previewWindowStats = DebugStats(fps: 30, bitrateMbps: 6.0, rttMs: 12, framesPerSecond: 30)

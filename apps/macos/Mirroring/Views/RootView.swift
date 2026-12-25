@@ -38,6 +38,8 @@ struct RootView: View {
                 usbDevices: usbManager.devices,
                 reverseTunnelActive: usbManager.reverseTunnelActive
             )
+        case .resolutions:
+            ResolutionsView()
         case .pair:
             PairView(
                 state: pairingViewModel.uiState,

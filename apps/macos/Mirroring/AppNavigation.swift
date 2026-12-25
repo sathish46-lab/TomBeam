@@ -44,6 +44,7 @@ enum Appearance: String, CaseIterable, Identifiable {
 
 enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case devices
+    case resolutions
     case pair
     case mirroring
     case settings
@@ -54,6 +55,8 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .devices:
             return "Devices"
+        case .resolutions:
+            return "Resolutions"
         case .pair:
             return "Pair"
         case .mirroring:
@@ -67,6 +70,8 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .devices:
             return "desktopcomputer"
+        case .resolutions:
+            return "aspectratio"
         case .pair:
             return "qrcode"
         case .mirroring:

@@ -25,7 +25,7 @@ class H264ScreenEncoder(
     private val resultCode: Int,
     private val resultData: Intent,
     private var bitrateBps: Int = 6_000_000,
-    private var fps: Int = 60, // requested: KEY_FRAME_RATE = 60
+    private var fps: Int = 30,
     private val onFrame: (List<ByteArray>, Long, Boolean) -> Unit,
     private val onError: (String) -> Unit,
     private val onStopped: () -> Unit,
@@ -35,6 +35,7 @@ class H264ScreenEncoder(
     @Volatile private var running = false
     @Volatile private var projection: MediaProjection? = null
     @Volatile private var session: CodecSession? = null
+    @Volatile private var virtualDisplay: VirtualDisplay? = null
     private var displayManager: DisplayManager? = null
     private var displayListener: DisplayManager.DisplayListener? = null
     private var projectionCallback: MediaProjection.Callback? = null
@@ -43,7 +44,6 @@ class H264ScreenEncoder(
 
     private class CodecSession(
         val codec: MediaCodec,
-        val display: VirtualDisplay,
         val thread: Thread,
         val width: Int,
         val height: Int,
@@ -125,9 +125,9 @@ class H264ScreenEncoder(
         registerDisplayListener()
     }
 
-    /// Live surface swap: stop old codec + VirtualDisplay, create a new codec with
-    /// updated dimensions/bitrate and a new VirtualDisplay over its input surface.
-    /// MediaProjection stays alive; no re-permission required.
+    /// Live surface swap: stop old codec, create a new codec with updated
+    /// dimensions/bitrate, and resize/reattach the existing VirtualDisplay.
+    /// MediaProjection stays alive and createVirtualDisplay is never called twice.
     fun resize(targetEdge: Int, bitrateBps: Int) {
         controlExecutor.execute {
             this.pendingEdge = targetEdge
@@ -191,26 +191,34 @@ class H264ScreenEncoder(
         val inputSurface = codec.createInputSurface()
         codec.start()
         val density = context.resources.displayMetrics.densityDpi
-        val virtualDisplay = activeProjection.createVirtualDisplay(
-            "MirroringShare",
-            width,
-            height,
-            density.toInt(),
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            inputSurface,
-            null,
-            null,
-        ) ?: run {
+        val existingDisplay = virtualDisplay
+        if (existingDisplay != null) {
+            existingDisplay.resize(width, height, density)
+            existingDisplay.setSurface(inputSurface)
             inputSurface.release()
-            try { codec.stop() } catch (_: Exception) {}
-            try { codec.release() } catch (_: Exception) {}
-            throw IllegalStateException("createVirtualDisplay returned null")
+        } else {
+            val created = activeProjection.createVirtualDisplay(
+                "MirroringShare",
+                width,
+                height,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                inputSurface,
+                null,
+                null,
+            ) ?: run {
+                inputSurface.release()
+                try { codec.stop() } catch (_: Exception) {}
+                try { codec.release() } catch (_: Exception) {}
+                throw IllegalStateException("createVirtualDisplay returned null")
+            }
+            inputSurface.release()
+            virtualDisplay = created
         }
-        inputSurface.release()
-        val newSession = CodecSession(codec, virtualDisplay, Thread({ encodeLoop(codec, width, height) }, "ScreenEncoder"), width, height)
+        val newSession = CodecSession(codec, Thread({ encodeLoop(codec, width, height) }, "ScreenEncoder"), width, height)
         session = newSession
         newSession.thread.start()
-        Log.d(TAG, "Encoder started ${width}x${height}@${fps} bitrate=$br edge=$edge")
+        Log.i(TAG, "Encoder started ${width}x${height}@${fps} bitrate=$br edge=$edge")
     }
 
     private fun encodeLoop(codec: MediaCodec, width: Int, height: Int) {
@@ -287,7 +295,7 @@ class H264ScreenEncoder(
         val current = session ?: return
         session = null
         current.running = false
-        try { current.display.release() } catch (_: Exception) {}
+        try { virtualDisplay?.setSurface(null) } catch (_: Exception) {}
         try { current.codec.stop() } catch (_: Exception) {}
         current.thread.interrupt()
         try { current.thread.join(500) } catch (_: InterruptedException) {}
@@ -344,6 +352,8 @@ class H264ScreenEncoder(
 
     private fun stopInternal() {
         stopCodecLocked()
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        virtualDisplay = null
         displayListener?.let { listener ->
             try { displayManager?.unregisterDisplayListener(listener) } catch (_: Exception) {}
         }
