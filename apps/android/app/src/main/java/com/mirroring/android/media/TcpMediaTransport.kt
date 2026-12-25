@@ -29,6 +29,7 @@ import javax.net.ssl.KeyManager
 ///
 /// Video frames are enqueued without blocking capture. A bounded queue keeps
 /// the newest frames and drops stale ones, requesting a sync frame after drops.
+/// SO_SNDBUF is tuned per instance to reduce kernel buffering on the Wi-Fi path.
 class TcpMediaTransport(
     private val host: String,
     private val port: Int,
@@ -37,6 +38,7 @@ class TcpMediaTransport(
     private val sessionId: String,
     private val token: String,
     private val connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+    private val sendBufferSize: Int = 128 * 1024,
 ) {
     companion object {
         const val TAG = "TcpMediaTransport"
@@ -82,10 +84,30 @@ class TcpMediaTransport(
     @Volatile var framesSent: Long = 0
         private set
 
+    /// Milliseconds spent blocked waiting for the send queue (writer side).
+    /// Updated on every sendNals enqueue and sendLoop dequeue.
+    @Volatile var queueWaitMsTotal: Long = 0
+    /// Milliseconds spent blocked on output write (write() call).
+    /// Updated on every flush in sendLoop.
+    @Volatile var writeBlockMsTotal: Long = 0
+
+    /// True if the last enqueued frame was a keyframe (IDR).
+    @Volatile private var lastFrameWasKeyframe = false
+    /// When true, discard all non-key frames until the next keyframe arrives.
+    @Volatile private var discardNonKeyFrames = false
+    /// Last time a keyframe request was sent (rate-limited, ms).
+    @Volatile private var lastKeyframeRequestMs = 0L
+
     var onVideoNal: ((ByteArray) -> Unit)? = null
     var onControl: ((Int /*maxEdge*/, Int /*bitrateMbps*/) -> Unit)? = null
     var onPong: ((ByteArray) -> Unit)? = null
     var onStaleFrameDropped: (() -> Unit)? = null
+    /// Invoked when the adaptive bitrate controller should lower the bitrate.
+    /// Carries the suggested new bitrate in bps.
+    var onBitrateDown: ((Int) -> Unit)? = null
+    /// Invoked when the adaptive bitrate controller should raise the bitrate.
+    /// Carries the suggested new bitrate in bps.
+    var onBitrateUp: ((Int) -> Unit)? = null
 
     fun connect(): Boolean {
         close()
@@ -116,6 +138,8 @@ class TcpMediaTransport(
                     Log.i(TAG, "MEDIA_STEP 6/8 TLS handshake done")
                 },
             )
+            ssl.setSendBufferSize(sendBufferSize)
+            Log.i(TAG, "SO_SNDBUF set to $sendBufferSize bytes on $host:$port")
             val input = DataInputStream(BufferedInputStream(ssl.inputStream))
             val output = DataOutputStream(BufferedOutputStream(ssl.outputStream))
             output.write("MRM1 $sessionId $token\n".toByteArray(Charsets.UTF_8))
@@ -177,6 +201,7 @@ class TcpMediaTransport(
                 return
             }
             var frameBytes = 0L
+            val writeStartMs = System.nanoTime() / 1_000_000
             try {
                 synchronized(writeLock) {
                     for (nal in frame) {
@@ -192,6 +217,8 @@ class TcpMediaTransport(
                 close()
                 return
             }
+            val writeEndMs = System.nanoTime() / 1_000_000
+            writeBlockMsTotal += writeEndMs - writeStartMs
             bytesSent += frameBytes
             framesSent++
         }
@@ -248,18 +275,37 @@ class TcpMediaTransport(
     }
 
     /// Non-blocking enqueue. The newest frame is kept; stale queued frames are
-    /// dropped. The callback fires (rate-limited) after any drop so the encoder
-    /// can emit a sync frame.
+    /// dropped. After a drop, non-key frames are discarded until the next
+    /// keyframe arrives, and a keyframe is requested immediately (rate-limited).
     fun sendNals(nals: List<ByteArray>) {
         if (nals.isEmpty() || !running || out == null) return
+        val enqueueStartMs = System.nanoTime() / 1_000_000
         var dropped = false
         var requestSync = false
-        val nowMs = System.nanoTime() / 1_000_000
+        val nowMs = enqueueStartMs
+        var isKeyframe = false
         synchronized(queueLock) {
             if (!running || out == null) return
+            // Track how long the producer waited for queue space.
+            queueWaitMsTotal += nowMs - enqueueStartMs
             while (frameQueue.size >= MAX_QUEUED_FRAMES) {
                 frameQueue.removeFirst()
                 dropped = true
+            }
+            // Detect if this frame contains a keyframe (NAL type 5 = IDR).
+            for (nal in nals) {
+                if (nal.isNotEmpty() && (nal[0].toInt() and 0x1F) == 5) {
+                    isKeyframe = true
+                    break
+                }
+            }
+            lastFrameWasKeyframe = isKeyframe
+            if (discardNonKeyFrames && !isKeyframe) {
+                // Discard non-key frames until the next keyframe.
+                return
+            }
+            if (isKeyframe) {
+                discardNonKeyFrames = false
             }
             frameQueue.addLast(nals)
             if (dropped && (lastDropSyncMs == 0L || nowMs - lastDropSyncMs >= DROP_SYNC_INTERVAL_MS)) {
@@ -267,6 +313,14 @@ class TcpMediaTransport(
                 requestSync = true
             }
             queueLock.notifyAll()
+        }
+        if (dropped) {
+            discardNonKeyFrames = true
+            // Request a keyframe immediately (rate-limited by DROP_SYNC_INTERVAL_MS).
+            if (lastKeyframeRequestMs == 0L || nowMs - lastKeyframeRequestMs >= DROP_SYNC_INTERVAL_MS) {
+                lastKeyframeRequestMs = nowMs
+                requestSync = true
+            }
         }
         if (requestSync) {
             try { onStaleFrameDropped?.invoke() } catch (_: Exception) {}

@@ -350,6 +350,18 @@ class H264ScreenEncoder(
         }
     }
 
+    /// Update the encoder bitrate at runtime via MediaCodec setParameters.
+    /// Never resizes, never sends a new offer — only changes the bitrate knob.
+    fun setBitrate(bitrateBps: Int) {
+        val codec = session?.codec ?: return
+        try {
+            val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps) }
+            codec.setParameters(params)
+        } catch (e: Exception) {
+            Log.w(TAG, "Set bitrate failed: ${e.message}")
+        }
+    }
+
     fun stop() {
         if (!running && session == null) return
         running = false

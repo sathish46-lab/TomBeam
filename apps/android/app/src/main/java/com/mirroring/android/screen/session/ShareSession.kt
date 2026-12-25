@@ -105,6 +105,13 @@ class ShareSession private constructor(
     @Volatile private var state: SessionState = SessionState.IDLE
     private var mediaGeneration = 0
 
+    /// Current encoder bitrate in bps (starts at BITRATE_BPS, adapted at runtime).
+    private var currentBitrateBps = BITRATE_BPS
+    /// User-requested bitrate cap from session_offer video.bitrate_bps.
+    private var userCapBitrateBps = BITRATE_BPS
+    /// Last time the bitrate was adjusted (ms), for the 5%/s raise limit.
+    private var lastAdjustmentMs = 0L
+
     private var encoder: H264ScreenEncoder? = null
     private var transport: TcpMediaTransport? = null
     private var tlsClient: PinnedTlsClient? = null
@@ -423,6 +430,10 @@ class ShareSession private constructor(
             sessionId = answer.sessionId,
             token = answer.security.token,
         )
+        // Initialize adaptive bitrate from the offer's video.bitrate_bps (user cap).
+        userCapBitrateBps = answer.video.bitrateBps.coerceAtLeast(1_000_000).coerceAtMost(20_000_000)
+        currentBitrateBps = userCapBitrateBps
+        lastAdjustmentMs = System.currentTimeMillis()
         newTransport.onStaleFrameDropped = {
             if (mediaGeneration == generation) {
                 try {
@@ -430,6 +441,24 @@ class ShareSession private constructor(
                         if (mediaGeneration == generation) encoder?.requestKeyframe()
                     }
                 } catch (_: Exception) {}
+            }
+        }
+        newTransport.onBitrateDown = { suggestedBps ->
+            if (mediaGeneration == generation) {
+                executor.execute {
+                    if (mediaGeneration == generation) {
+                        applyBitrateDown(suggestedBps)
+                    }
+                }
+            }
+        }
+        newTransport.onBitrateUp = { suggestedBps ->
+            if (mediaGeneration == generation) {
+                executor.execute {
+                    if (mediaGeneration == generation) {
+                        applyBitrateUp(suggestedBps)
+                    }
+                }
             }
         }
         newTransport.onPong = { payload ->
@@ -442,14 +471,10 @@ class ShareSession private constructor(
             }
         }
         newTransport.onControl = { maxEdge, bitrateMbps ->
-            if (mediaGeneration == generation) {
-                executor.execute {
-                    if (mediaGeneration == generation) {
-                        encoder?.resize(maxEdge, bitrateMbps * 1_000_000)
-                        encoder?.requestKeyframe()
-                    }
-                }
-            }
+            // Control packets carry maxEdge/bitrateMbps from the Mac, but adaptive
+            // bitrate lives on the phone only: never call resize(), never send a
+            // new offer. Log for observability only.
+            Log.d(TAG, "Control maxEdge=$maxEdge bitrate=$bitrateMbps Mbps (phone-only adaptation)")
         }
         if (!newTransport.connect()) {
             failNegotiation("Could not connect to Mac media port ${answer.mediaPort}")
@@ -484,6 +509,34 @@ class ShareSession private constructor(
         sendText(payload.toString())
         stopReconnectTimer()
         tearDown()
+    }
+
+    /// Lower the bitrate fast (15-25%) when congestion signals fire.
+    /// Applied via MediaCodec setParameters(PARAMETER_KEY_VIDEO_BITRATE).
+    private fun applyBitrateDown(suggestedBps: Int) {
+        val now = System.currentTimeMillis()
+        val dropRatio = 0.80 // 20% drop (within 15-25% range)
+        val newBps = (suggestedBps * dropRatio).toInt().coerceAtLeast(1_000_000).coerceAtMost(userCapBitrateBps)
+        if (newBps < currentBitrateBps) {
+            currentBitrateBps = newBps
+            lastAdjustmentMs = now
+            Log.i(TAG, "Bitrate down: $currentBitrateBps bps (suggested=$suggestedBps)")
+            encoder?.setBitrate(currentBitrateBps)
+        }
+    }
+
+    /// Raise the bitrate slowly (~5% per second) when signals are clean.
+    private fun applyBitrateUp(suggestedBps: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastAdjustmentMs < 1000) return // max one raise per second
+        val raiseRatio = 1.05 // 5% per second
+        val newBps = (suggestedBps * raiseRatio).toInt().coerceAtMost(userCapBitrateBps)
+        if (newBps > currentBitrateBps) {
+            currentBitrateBps = newBps
+            lastAdjustmentMs = now
+            Log.i(TAG, "Bitrate up: $currentBitrateBps bps (suggested=$suggestedBps)")
+            encoder?.setBitrate(currentBitrateBps)
+        }
     }
 
     private fun onKeyframeRequest(request: KeyframeRequest) {
@@ -647,6 +700,48 @@ class ShareSession private constructor(
         lastBytesSent = totalBytes
         lastFramesSent = totalFrames
         lastStatsTimeMs = nowMs
+
+        // ---- Adaptive bitrate (phone only, MediaCodec setParameters) ----
+        // Signals in priority order: write() block time, queue wait time, RTT.
+        if (state == SessionState.LIVE) {
+            val media = transport
+            if (media != null) {
+                val writeBlockMs = media.writeBlockMsTotal
+                val queueWaitMs = media.queueWaitMsTotal
+                // Reset counters for the next second.
+                media.writeBlockMsTotal = 0
+                media.queueWaitMsTotal = 0
+                val rttMs = lastRttMs
+
+                val congested = writeBlockMs > 5 || queueWaitMs > 10 || rttMs > 50
+                if (congested) {
+                    // Drop fast: 20% (within 15-25% range).
+                    val newBps = (currentBitrateBps * 0.80).toInt()
+                        .coerceAtLeast(1_000_000).coerceAtMost(userCapBitrateBps)
+                    if (newBps < currentBitrateBps) {
+                        currentBitrateBps = newBps
+                        lastAdjustmentMs = nowMs
+                        Log.i(TAG, "Adaptive bitrate down: $currentBitrateBps bps " +
+                            "(writeBlock=$writeBlockMs ms, queueWait=$queueWaitMs ms, RTT=$rttMs ms)")
+                        encoder?.setBitrate(currentBitrateBps)
+                    }
+                } else {
+                    // Raise slowly: ~5% per second, within user cap.
+                    if (nowMs - lastAdjustmentMs >= 1000) {
+                        val newBps = (currentBitrateBps * 1.05).toInt()
+                            .coerceAtMost(userCapBitrateBps)
+                        if (newBps > currentBitrateBps) {
+                            currentBitrateBps = newBps
+                            lastAdjustmentMs = nowMs
+                            Log.i(TAG, "Adaptive bitrate up: $currentBitrateBps bps " +
+                                "(writeBlock=$writeBlockMs ms, queueWait=$queueWaitMs ms, RTT=$rttMs ms)")
+                            encoder?.setBitrate(currentBitrateBps)
+                        }
+                    }
+                }
+            }
+        }
+
         val stats = DebugStats(
             fps = fps.toInt(),
             bitrateMbps = bitrateMbps,

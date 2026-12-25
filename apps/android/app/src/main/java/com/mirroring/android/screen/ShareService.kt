@@ -9,7 +9,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.IBinder
+import android.os.PowerManager
 import android.widget.Toast
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -25,6 +27,7 @@ class ShareService : Service() {
 
     private lateinit var notificationManager: NotificationManager
     private var sessionGeneration = 0L
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -71,6 +74,18 @@ class ShareService : Service() {
                     return START_NOT_STICKY
                 }
 
+                // Acquire Wi-Fi low-latency lock while sharing (keeps Wi-Fi active
+                // even if the screen is off or another app is in the foreground).
+                try {
+                    val wm = getSystemService(Context.WIFI_SERVICE) as WifiManager
+                    wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "mirroring_share")
+                    wifiLock?.setReferenceCounted(false)
+                    wifiLock?.acquire()
+                    Log.i(TAG, "Wi-Fi lock acquired: ${wifiLock?.isHeld}")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to acquire Wi-Fi lock: ${e.javaClass.simpleName}", e)
+                }
+
                 val generation = ++sessionGeneration
                 ShareSessionStatus.clear()
                 Log.d(TAG, "onStartCommand ACTION_START: host=$host mediaHost=$mediaHost port=$port resultCode=$resultCode")
@@ -88,6 +103,7 @@ class ShareService : Service() {
                     myDeviceName = myDeviceName,
                     onStopped = {
                         if (generation == sessionGeneration) {
+                            releaseWifiLock()
                             stopForeground(true)
                             stopSelf()
                         }
@@ -101,6 +117,7 @@ class ShareService : Service() {
             ACTION_STOP -> {
                 sessionGeneration++
                 ShareSessionStatus.clear()
+                releaseWifiLock()
                 ShareSession.stop()
                 stopForeground(true)
                 stopSelf()
@@ -113,8 +130,16 @@ class ShareService : Service() {
 
     override fun onDestroy() {
         sessionGeneration++
+        releaseWifiLock()
         ShareSession.stop()
         super.onDestroy()
+    }
+
+    private fun releaseWifiLock() {
+        wifiLock?.let {
+            if (it.isHeld) it.release()
+        }
+        wifiLock = null
     }
 
     private fun createNotificationChannel() {
