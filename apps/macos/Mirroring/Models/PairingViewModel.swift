@@ -68,19 +68,44 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     /// connection. Runs on the main actor via the server callback.
     func consume(token: String, deviceId: String, deviceFingerprint: String, deviceName: String,
                  completion: @escaping (Bool, String?) -> Void = { _, _ in }) {
-        // Pairing is QR-only with certificate pinning. A 9-digit manual check
-        // code is refused; only a full 64-char token from a QR scan is accepted.
-        let codeDigits = token.filter { $0.isNumber }
-        let isCheckCode = codeDigits.count == 9 && token.allSatisfy { $0.isNumber || $0 == "-" }
-        guard !isCheckCode else {
-            os_log("MirroringPair: check-code pair_request refused (QR only)",
-                   log: Self.log, type: .info)
-            DispatchQueue.main.async {
-                completion(false, "invalid_token")
+        let isCheckCode = token.allSatisfy { $0.isNumber || $0 == "-" }
+            && token.filter { $0.isNumber }.count == 9
+
+        if isCheckCode {
+            // Manual check-code entry: verify the 9-digit code against the
+            // active pairing token using the Mac's own fingerprint.
+            let outcome = store.consumeCheckCode(token, fingerprint: macIdentity.fingerprint)
+            switch outcome {
+            case .accepted:
+                store.addPairedDevice(deviceId: deviceId, name: deviceName,
+                                      platform: "android", fingerprint: deviceFingerprint.lowercased())
+                tlsServer?.addPairedDeviceFingerprint(deviceFingerprint.lowercased())
+                refreshPairedDevices()
+                DispatchQueue.main.async { [weak self] in
+                    self?.onResult(success: true, reason: nil)
+                    completion(true, nil)
+                }
+            case .rejected(let reason, let nowLocked):
+                let code: String
+                switch reason {
+                case .expired: code = "expired_token"
+                case .locked: code = "too_many_attempts"
+                case .unknown, .reused: code = "invalid_token"
+                }
+                os_log("MirroringPair: check-code rejected reason=%{public}@ nowLocked=%{public}d",
+                       log: Self.log, type: .info, code, nowLocked ? 1 : 0)
+                DispatchQueue.main.async { [weak self] in
+                    if nowLocked {
+                        self?.tlsServer?.pairingCodeInactive()
+                        self?.onResult(success: false, reason: .locked)
+                    }
+                    completion(false, nowLocked ? "too_many_attempts" : code)
+                }
             }
             return
         }
-        os_log("MirroringPair: consume isCheckCode=%{public}d", log: Self.log, type: .info, isCheckCode ? 1 : 0)
+
+        // QR path: full token from QR payload with certificate pinning.
         let fingerprint = deviceFingerprint.lowercased()
         guard fingerprint.count == 64,
               Self.isValidDeviceIdentity(deviceId: deviceId, fingerprint: fingerprint) else {
@@ -107,7 +132,8 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
             case .locked: code = "too_many_attempts"
             case .unknown, .reused: code = "invalid_token"
             }
-            os_log("MirroringPair: consume rejected reason=%{public}@ nowLocked=%{public}d", log: Self.log, type: .info, code, nowLocked ? 1 : 0)
+            os_log("MirroringPair: consume rejected reason=%{public}@ nowLocked=%{public}d",
+                   log: Self.log, type: .info, code, nowLocked ? 1 : 0)
             DispatchQueue.main.async { [weak self] in
                 if nowLocked {
                     self?.tlsServer?.pairingCodeInactive()
