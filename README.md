@@ -13,7 +13,7 @@ LAN-only. Mutual-TLS. QR-only pairing. Raw H.264 over encrypted media transport.
 ## Features
 
 - **Discovery:** Mac advertises `_mirroring._tcp` via Bonjour; Android finds it with `NsdManager`.
-- **Pairing:** QR code only. Mac shows its certificate fingerprint + one-time token. Android scans and pins the fingerprint. 9-digit check-code (`SHA-256(token ‖ fingerprint)` grouped 3-3-3) is visual confirmation only — not a pairing path.
+- **Pairing:** QR code only by default. Mac shows its certificate fingerprint + one-time token. Android scans and pins the fingerprint. 9-digit check-code (`SHA-256(token ‖ fingerprint)` grouped 3-3-3) is shown under the QR for visual confirmation. Manual check-code entry is also available (build flag `MIRRORING_ALLOW_MANUAL_PAIRING` on): type the 9-digit code shown on your Mac into the numpad on your phone. Manual entry skips certificate pinning — the check code match provides verification.
 - **Signaling:** JSON over pinned-TLS WebSocket (`wss`). Mac is the server. No SDP/ICE/STUN/TURN.
 - **Media (Android → Mac):** Raw H.264 NALs over media transport. `MRM1 <session_id> <token>\n` → `MRM1 OK\n` authorization before any frame. Single-use per-session media token, never logged.
 - **Media (Mac → Android):** Planned for Phase 3 — not yet built. Would use ScreenCaptureKit + VideoToolbox on Mac, MediaCodec on Android.

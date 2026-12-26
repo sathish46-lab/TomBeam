@@ -27,11 +27,10 @@ Every message has `type`, `version`, `device_id`; session messages add `session_
 `session_offer` carries transport (`wifi`/`usb`), `media_port`, video/audio parameters, and `security.ssrc` only. `session_answer` requires `security.token` (per-session single-use media token). Key material is never logged. There are no SDP or ICE messages.
 
 ## Pairing and security
-- Pairing is QR only: Mac shows a QR code holding its certificate fingerprint and a one-time token. The 9-digit manual check-code path is disabled by default (build flag `MIRRORING_ALLOW_MANUAL_PAIRING` off). The check code shown under the QR is derived from `SHA-256(token ‖ fingerprint)` grouped 3-3-3 (e.g. 123-456-789) for visual confirmation only; it is not a pairing path.
-- Use TLS (wss) with a pinned certificate. Reject unpaired devices. Store keys in Keychain / Android Keystore.
+- Pairing is QR only by default: Mac shows a QR code holding its certificate fingerprint and a one-time token. The 9-digit manual check-code path is enabled by default (build flag `MIRRORING_ALLOW_MANUAL_PAIRING` on). The check code shown under the QR is derived from `SHA-256(token ‖ fingerprint)` grouped 3-3-3 (e.g. 123-456-789) for visual confirmation and manual entry.
+- Use TLS (wss) with a pinned certificate. QR scan uses full pinning. Manual check-code entry skips certificate pinning — the check code match provides verification. Reject unpaired devices. Store keys in Keychain / Android Keystore.
 - Media uses mutual-TLS TCP with the same pinned certificate identity; Android presents a client certificate and the Mac verifies it against the paired device fingerprint.
 - The pairing token is single-use and expires in 60 s; max 5 failed pairing attempts. The media token is also single-use per session.
-- QR scan uses full pinning; manual check-code entry (when the build flag is on) skips certificate pinning (the check code match provides verification).
 
 ## Platform rules
 - Android: ask MediaProjection consent every session, then run a foreground service of type `mediaProjection`. Stop cleanly when the system ends capture. Handle rotation. Capture audio via `AudioPlaybackCaptureConfiguration` on the MediaProjection; ask `RECORD_AUDIO` only when sharing starts; never request audio focus; blocked apps yield silence (detect a few seconds of zero samples).

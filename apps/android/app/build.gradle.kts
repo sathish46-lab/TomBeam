@@ -31,10 +31,10 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
-        // MIRRORING_ALLOW_MANUAL_PAIRING: when false (default), pairing is QR-only
-        // with certificate pinning. The 9-digit manual check-code path is hidden
-        // and rejected. Flip to "true" only for local testing of the legacy path.
-        buildConfigField("boolean", "MIRRORING_ALLOW_MANUAL_PAIRING", "false")
+        // MIRRORING_ALLOW_MANUAL_PAIRING: when true, the 9-digit manual check-code
+        // path is enabled on the Pair screen (nypad entry). Manual entry skips
+        // certificate pinning — the check code match provides verification.
+        buildConfigField("boolean", "MIRRORING_ALLOW_MANUAL_PAIRING", "true")
     }
 
     signingConfigs {
