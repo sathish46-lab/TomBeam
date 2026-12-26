@@ -1,10 +1,9 @@
 # TomBeam — LAN-only screen mirroring
 
-Android ↔ Mac screen mirroring. One direction at a time. View only. No WebRTC.
+Android → Mac screen mirroring. Phone screen cast to Mac window. View only. No WebRTC.
 
 ```
 Android → Mac   (phone screen cast to Mac window)
-Mac → Android   (Mac screen cast to phone)
 ```
 
 LAN-only. Mutual-TLS. QR-only pairing. Raw H.264 over encrypted media transport. No cloud, no accounts, no STUN/TURN.
@@ -17,7 +16,7 @@ LAN-only. Mutual-TLS. QR-only pairing. Raw H.264 over encrypted media transport.
 - **Pairing:** QR code only. Mac shows its certificate fingerprint + one-time token. Android scans and pins the fingerprint. 9-digit check-code (`SHA-256(token ‖ fingerprint)` grouped 3-3-3) is visual confirmation only — not a pairing path.
 - **Signaling:** JSON over pinned-TLS WebSocket (`wss`). Mac is the server. No SDP/ICE/STUN/TURN.
 - **Media (Android → Mac):** Raw H.264 NALs over media transport. `MRM1 <session_id> <token>\n` → `MRM1 OK\n` authorization before any frame. Single-use per-session media token, never logged.
-- **Media (Mac → Android):** Same pipeline in reverse using ScreenCaptureKit + VideoToolbox on Mac, MediaCodec on Android.
+- **Media (Mac → Android):** Planned for Phase 3 — not yet built. Would use ScreenCaptureKit + VideoToolbox on Mac, MediaCodec on Android.
 - **Transport:** Wi-Fi uses mutual-TLS TCP on the LAN (`media_port` from `session_answer`). USB uses the adb reverse tunnel. UDP media transport option exists (U2a stage) with HKDF-SHA256 keys, 26-byte header, AES-128-GCM, replay window.
 - **Video:** H.264 Constrained Baseline/Main, no B-frames, CBR, 1080p max @ 30 FPS, 4–8 Mbps. HEVC optional by negotiation.
 - **Debug overlay:** FPS, bitrate, RTT on both sides.
@@ -145,7 +144,7 @@ TESTCONTRACT.md        # test contract for matrix.sh
 | 0. Docs, design, protocol, empty apps | Done |
 | 1. Discovery and pairing (QR only, TLS pinning) | Done |
 | 2. Android → Mac raw H.264 pipeline | Done |
-| 3. Mac → Android raw H.264 pipeline | Done |
+| 3. Mac → Android raw H.264 pipeline | Planned — not yet built |
 | 4. Reconnect, rotation, adaptive quality, polish | In progress |
 
 ---
