@@ -100,6 +100,7 @@
     <string name="mirroring_sharing_rejected_title">Mac rejected the connection</string>
     <string name="mirroring_sharing_rejected_body">The Mac rejected this session. Make sure both apps are up to date and try again.</string>
     <string name="mirroring_pair_again">Pair again</string>
+    <string name="mirroring_usb_not_detected">USB cable not detected. Connect the cable, turn on USB debugging, and keep the Mirroring app open on your Mac.</string>
 
     <!-- Mirroring: Mac to Android (phone shows video) -->
     <string name="mirroring_viewing_empty_title">Not mirroring</string>

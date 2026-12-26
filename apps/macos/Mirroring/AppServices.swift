@@ -21,10 +21,21 @@ final class AppServices: ObservableObject {
         port: Int = TLSServer.defaultPort,
         enableUSBDiscovery: Bool = true,
         enableServer: Bool = true,
-        identity: SecIdentity? = CertificateStore.secIdentity,
-        macDeviceId: String = CertificateStore.deviceId
+        identity: SecIdentity? = nil,
+        macDeviceId: String? = nil
     ) {
-        let pairing = PairingViewModel()
+        let pairing: PairingViewModel
+        if enableServer {
+            pairing = PairingViewModel(
+                store: PairingStore(),
+                macIdentity: .current
+            )
+        } else {
+            pairing = PairingViewModel(
+                store: PairingStore(persistence: InMemoryPairingPersistence()),
+                macIdentity: PairingViewModel.MacIdentity(deviceId: "", fingerprint: "")
+            )
+        }
         let handler = MirroringSessionHandler()
         let usb = USBDeviceManager(discoveryEnabled: enableUSBDiscovery)
 
@@ -59,12 +70,13 @@ final class AppServices: ObservableObject {
         pairing.setSessionHandler(handler)
 
         guard enableServer else { return }
-        guard let identity else {
+        guard let identity = identity ?? CertificateStore.secIdentity else {
             os_log("AppServices: secIdentity is nil — cannot start signaling server",
                    log: Self.log, type: .error)
             self.serverError = "This Mac's certificate could not be loaded."
             return
         }
+        let macDeviceId = macDeviceId ?? CertificateStore.deviceId
 
         let server = TLSServer()
         server.delegate = pairing

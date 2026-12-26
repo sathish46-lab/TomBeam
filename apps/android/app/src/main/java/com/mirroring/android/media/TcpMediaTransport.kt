@@ -24,8 +24,11 @@ import javax.net.ssl.KeyManager
 /// session id and single-use token.
 ///
 /// Frame formats (all multibyte big-endian):
-///   0x01 video NAL  (Android -> Mac): [0x01][4-byte length][NAL bytes]
-///   0x02 control    (Mac   -> Android): [0x02][2-byte maxEdge][2-byte bitrateMbps]
+///   0x05 video frame (Android -> Mac): [0x05][4-byte payloadLen][8-byte timestampUs]
+///       [1-byte flags (bit0 keyframe)][2-byte nalCount]
+///       repeated nalCount: [4-byte nalLen][NAL bytes]
+///   0x01 video NAL   (Android -> Mac legacy): [0x01][4-byte length][NAL bytes]
+///   0x02 control     (Mac   -> Android): [0x02][2-byte maxEdge][2-byte bitrateMbps]
 ///
 /// Video frames are enqueued without blocking capture. A bounded queue keeps
 /// the newest frames and drops stale ones, requesting a sync frame after drops.
@@ -46,7 +49,9 @@ class TcpMediaTransport(
         const val TYPE_CONTROL = 0x02
         const val TYPE_PING = 0x03
         const val TYPE_PONG = 0x04
+        const val TYPE_VIDEO_FRAME = 0x05
         const val MAX_NAL_LEN = 4_000_000
+        const val MAX_FRAME_PAYLOAD = 16_000_000
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 5_000
         const val MAX_QUEUED_FRAMES = 1
@@ -70,7 +75,12 @@ class TcpMediaTransport(
     private val lock = Any()
     private val writeLock = Any()
     private val queueLock = Object()
-    private val frameQueue = ArrayDeque<List<ByteArray>>()
+    private class QueuedFrame(
+        val timestampUs: Long,
+        val keyframe: Boolean,
+        val nals: List<ByteArray>,
+    )
+    private val frameQueue = ArrayDeque<QueuedFrame>()
 
     @Volatile private var socket: javax.net.ssl.SSLSocket? = null
     @Volatile private var out: DataOutputStream? = null
@@ -183,7 +193,7 @@ class TcpMediaTransport(
 
     private fun sendLoop() {
         while (running) {
-            val frame: List<ByteArray>
+            val frame: QueuedFrame
             synchronized(queueLock) {
                 while (running && frameQueue.isEmpty()) {
                     try {
@@ -200,15 +210,24 @@ class TcpMediaTransport(
                 close()
                 return
             }
+            var payloadBytes = 11L
+            for (nal in frame.nals) payloadBytes += 4L + nal.size.toLong()
+            if (payloadBytes > MAX_FRAME_PAYLOAD) {
+                Log.w(TAG, "Dropping oversized video frame payload=$payloadBytes")
+                continue
+            }
             var frameBytes = 0L
             val writeStartMs = System.nanoTime() / 1_000_000
             try {
                 synchronized(writeLock) {
-                    for (nal in frame) {
-                        output.writeByte(TYPE_VIDEO)
+                    output.writeByte(TYPE_VIDEO_FRAME)
+                    output.writeInt(payloadBytes.toInt())
+                    output.writeLong(frame.timestampUs)
+                    output.writeByte(if (frame.keyframe) 1 else 0)
+                    output.writeShort(frame.nals.size)
+                    for (nal in frame.nals) {
                         output.writeInt(nal.size)
                         output.write(nal)
-                        frameBytes += nal.size.toLong() + 5
                     }
                     output.flush()
                 }
@@ -219,6 +238,7 @@ class TcpMediaTransport(
             }
             val writeEndMs = System.nanoTime() / 1_000_000
             writeBlockMsTotal += writeEndMs - writeStartMs
+            frameBytes = payloadBytes + 5
             bytesSent += frameBytes
             framesSent++
         }
@@ -277,27 +297,31 @@ class TcpMediaTransport(
     /// Non-blocking enqueue. The newest frame is kept; stale queued frames are
     /// dropped. After a drop, non-key frames are discarded until the next
     /// keyframe arrives, and a keyframe is requested immediately (rate-limited).
-    fun sendNals(nals: List<ByteArray>) {
+    fun sendNals(nals: List<ByteArray>, timestampUs: Long = 0, keyframe: Boolean = false) {
         if (nals.isEmpty() || !running || out == null) return
+        val validNals = nals.filter { it.isNotEmpty() }
+        if (validNals.isEmpty() || validNals.size > 0xFFFF) return
         val enqueueStartMs = System.nanoTime() / 1_000_000
         var dropped = false
         var requestSync = false
         val nowMs = enqueueStartMs
-        var isKeyframe = false
-        synchronized(queueLock) {
-            if (!running || out == null) return
-            // Track how long the producer waited for queue space.
-            queueWaitMsTotal += nowMs - enqueueStartMs
-            while (frameQueue.size >= MAX_QUEUED_FRAMES) {
-                frameQueue.removeFirst()
-                dropped = true
-            }
+        var isKeyframe = keyframe
+        if (!isKeyframe) {
             // Detect if this frame contains a keyframe (NAL type 5 = IDR).
-            for (nal in nals) {
-                if (nal.isNotEmpty() && (nal[0].toInt() and 0x1F) == 5) {
+            for (nal in validNals) {
+                if ((nal[0].toInt() and 0x1F) == 5) {
                     isKeyframe = true
                     break
                 }
+            }
+        }
+        synchronized(queueLock) {
+            if (!running || out == null) return
+            // Track how long the producer waited for queue space.
+            queueWaitMsTotal += System.nanoTime() / 1_000_000 - enqueueStartMs
+            while (frameQueue.size >= MAX_QUEUED_FRAMES) {
+                frameQueue.removeFirst()
+                dropped = true
             }
             lastFrameWasKeyframe = isKeyframe
             if (discardNonKeyFrames && !isKeyframe) {
@@ -307,7 +331,7 @@ class TcpMediaTransport(
             if (isKeyframe) {
                 discardNonKeyFrames = false
             }
-            frameQueue.addLast(nals)
+            frameQueue.addLast(QueuedFrame(timestampUs, isKeyframe, validNals))
             if (dropped && (lastDropSyncMs == 0L || nowMs - lastDropSyncMs >= DROP_SYNC_INTERVAL_MS)) {
                 lastDropSyncMs = nowMs
                 requestSync = true

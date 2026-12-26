@@ -92,6 +92,7 @@ final class SignalingParserTest: XCTestCase {
         XCTAssertEqual(answer.sessionId, sessionId)
         XCTAssertEqual(answer.mediaPort, 19002)
         XCTAssertEqual(answer.security.token, token)
+        XCTAssertNil(answer.security.mediaSecretHex)
 
         let keyframeJSON = """
         {"type":"keyframe_request","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","ssrc":305419896,"reason":"packet_loss"}
@@ -101,6 +102,41 @@ final class SignalingParserTest: XCTestCase {
         }
         XCTAssertEqual(request.reason, "packet_loss")
         XCTAssertEqual(request.ssrc, 305419896)
+    }
+
+    func testValidSessionAnswerWithOptionalMediaSecretWifi() throws {
+        let answerJSON = """
+        {"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","transport":"wifi","media_port":19002,"video":\(videoJSON),"audio":\(audioJSON),"security":{"token":"\(token)","media_secret_hex":"\(fingerprint)"}}
+        """
+        guard case .sessionAnswer(let answer) = try SignalingParser.parse(answerJSON) else {
+            return XCTFail("Expected session_answer")
+        }
+        XCTAssertEqual(answer.security.mediaSecretHex, fingerprint)
+    }
+
+    func testValidSessionAnswerUdpRequiresMediaSecret() throws {
+        let answerJSON = """
+        {"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","transport":"udp","media_port":19002,"video":\(videoJSON),"audio":\(audioJSON),"security":{"token":"\(token)","media_secret_hex":"\(fingerprint)"}}
+        """
+        guard case .sessionAnswer(let answer) = try SignalingParser.parse(answerJSON) else {
+            return XCTFail("Expected session_answer")
+        }
+        XCTAssertEqual(answer.transport, "udp")
+        XCTAssertEqual(answer.security.mediaSecretHex, fingerprint)
+    }
+
+    func testRejectSessionAnswerUdpMissingMediaSecret() throws {
+        let json = """
+        {"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","transport":"udp","media_port":19002,"video":\(videoJSON),"audio":\(audioJSON),"security":{"token":"\(token)"}}
+        """
+        XCTAssertThrowsError(try SignalingParser.parse(json))
+    }
+
+    func testRejectSessionAnswerUdpBadMediaSecret() throws {
+        let json = """
+        {"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","transport":"udp","media_port":19002,"video":\(videoJSON),"audio":\(audioJSON),"security":{"token":"\(token)","media_secret_hex":"short"}}
+        """
+        XCTAssertThrowsError(try SignalingParser.parse(json))
     }
 
     func testMissingDeviceId() {

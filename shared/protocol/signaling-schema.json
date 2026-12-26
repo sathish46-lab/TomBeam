@@ -38,8 +38,8 @@
     },
     "transport": {
       "type": "string",
-      "enum": ["wifi", "usb"],
-      "description": "wifi uses mutual-TLS TCP on the LAN; usb uses the adb tunnel."
+      "enum": ["wifi", "usb", "udp"],
+      "description": "wifi uses mutual-TLS TCP on the LAN; usb uses the adb tunnel; udp uses encrypted datagrams (future stage)."
     },
     "media_port": {
       "type": "integer",
@@ -144,14 +144,14 @@
     "answer_security": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["token", "media_secret_hex"],
-      "description": "Single-use media authorization token and media encryption secret for this session.",
+      "required": ["token"],
+      "description": "Single-use media authorization token. media_secret_hex is required only when transport is UDP; never logged.",
       "properties": {
         "token": { "$ref": "#/$defs/media_token" },
         "media_secret_hex": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",
-          "description": "32-byte media encryption secret, hex-encoded. Used to derive per-direction AES-128-GCM keys via HKDF-SHA256. Never logged."
+          "description": "32-byte media encryption secret, hex-encoded. Required for UDP transport; never logged."
         }
       }
     },
@@ -307,6 +307,26 @@
         "video": { "$ref": "#/$defs/video" },
         "audio": { "$ref": "#/$defs/audio" },
         "security": { "$ref": "#/$defs/answer_security" }
+      },
+      "if": {
+        "properties": { "transport": { "const": "udp" } },
+        "required": ["transport"]
+      },
+      "then": {
+        "properties": {
+          "security": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["token", "media_secret_hex"],
+            "properties": {
+              "token": { "$ref": "#/$defs/media_token" },
+              "media_secret_hex": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
       }
     },
     "keyframe_request": {

@@ -265,6 +265,7 @@ data class SessionSecurity(
 
 data class SessionAnswerSecurity(
     val token: String,
+    val mediaSecretHex: String? = null,
 )
 
 data class SessionOffer(
@@ -339,7 +340,7 @@ data class QrPayload(
 class ProtocolException(message: String) : Exception(message)
 
 private val directions = setOf("android_to_mac", "mac_to_android")
-private val transportTypes = setOf("wifi", "usb")
+private val transportTypes = setOf("wifi", "usb", "udp")
 private val videoCodecs = setOf("h264", "hevc")
 private val videoProfiles = setOf("constrained_baseline", "baseline", "main")
 private val audioCodecs = setOf("aac_lc")
@@ -491,19 +492,30 @@ object ProtocolParser {
             "transport", "media_port", "video", "audio", "security",
         ))
         val security = requireObjectField(obj, "security")
-        requireNoExtraFields(security, setOf("token"))
+        requireNoExtraFields(security, setOf("token", "media_secret_hex"))
         val token = requireString(security, "token")
         if (!tokenPattern.matches(token)) throw JsonException("invalid media token")
+        var mediaSecretHex: String? = null
+        if (security.map.containsKey("media_secret_hex")) {
+            mediaSecretHex = requireString(security, "media_secret_hex")
+            if (!fingerprintPattern.matches(mediaSecretHex)) {
+                throw JsonException("field 'media_secret_hex' must be a 64-char lowercase hex secret")
+            }
+        }
+        var transport = requireEnum(obj, "transport", transportTypes)
+        if (transport == "udp" && mediaSecretHex == null) {
+            throw JsonException("media_secret_hex is required for udp transport")
+        }
         return SessionAnswer(
             type = "session_answer",
             version = VERSION,
             deviceId = requireString(obj, "device_id"),
             sessionId = requireSessionId(obj),
-            transport = requireEnum(obj, "transport", transportTypes),
+            transport = transport,
             mediaPort = requireIntInRange(obj, "media_port", 1024, 65535),
             video = parseVideoParams(requireObjectField(obj, "video")),
             audio = parseAudioParams(requireObjectField(obj, "audio")),
-            security = SessionAnswerSecurity(token = token),
+            security = SessionAnswerSecurity(token = token, mediaSecretHex = mediaSecretHex),
         )
     }
 

@@ -162,7 +162,7 @@ class ShareSession private constructor(
                         try {
                             executor.execute {
                                 if (state == SessionState.LIVE) {
-                                    transport?.sendNals(nals)
+                                    transport?.sendNals(nals, presentationTimeUs, keyframe)
                                 }
                             }
                         } catch (_: Exception) {}
@@ -690,10 +690,11 @@ class ShareSession private constructor(
         val timeDeltaMs = nowMs - lastStatsTimeMs
         var bitrateMbps = 0.0
         var fps = 0.0
+        var framesDelta = 0L
         if (lastStatsTimeMs > 0 && timeDeltaMs > 0) {
             val seconds = timeDeltaMs / 1000.0
             val bytesDelta = totalBytes - lastBytesSent
-            val framesDelta = totalFrames - lastFramesSent
+            framesDelta = totalFrames - lastFramesSent
             if (bytesDelta > 0) bitrateMbps = (bytesDelta * 8.0 / 1_000_000.0) / seconds
             if (framesDelta > 0) fps = framesDelta / seconds
         }
@@ -706,11 +707,14 @@ class ShareSession private constructor(
         if (state == SessionState.LIVE) {
             val media = transport
             if (media != null) {
-                val writeBlockMs = media.writeBlockMsTotal
-                val queueWaitMs = media.queueWaitMsTotal
+                val writeBlockMsTotal = media.writeBlockMsTotal
+                val queueWaitMsTotal = media.queueWaitMsTotal
                 // Reset counters for the next second.
                 media.writeBlockMsTotal = 0
                 media.queueWaitMsTotal = 0
+                val sampleCount = maxOf(1L, framesDelta)
+                val writeBlockMs = writeBlockMsTotal / sampleCount
+                val queueWaitMs = queueWaitMsTotal / sampleCount
                 val rttMs = lastRttMs
 
                 val congested = writeBlockMs > 5 || queueWaitMs > 10 || rttMs > 50
@@ -722,7 +726,7 @@ class ShareSession private constructor(
                         currentBitrateBps = newBps
                         lastAdjustmentMs = nowMs
                         Log.i(TAG, "Adaptive bitrate down: $currentBitrateBps bps " +
-                            "(writeBlock=$writeBlockMs ms, queueWait=$queueWaitMs ms, RTT=$rttMs ms)")
+                            "(avgWriteBlock=$writeBlockMs ms, avgQueueWait=$queueWaitMs ms, RTT=$rttMs ms)")
                         encoder?.setBitrate(currentBitrateBps)
                     }
                 } else {
@@ -734,7 +738,7 @@ class ShareSession private constructor(
                             currentBitrateBps = newBps
                             lastAdjustmentMs = nowMs
                             Log.i(TAG, "Adaptive bitrate up: $currentBitrateBps bps " +
-                                "(writeBlock=$writeBlockMs ms, queueWait=$queueWaitMs ms, RTT=$rttMs ms)")
+                                "(avgWriteBlock=$writeBlockMs ms, avgQueueWait=$queueWaitMs ms, RTT=$rttMs ms)")
                             encoder?.setBitrate(currentBitrateBps)
                         }
                     }

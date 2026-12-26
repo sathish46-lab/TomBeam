@@ -183,6 +183,35 @@ class ProtocolParserTest {
     }
 
     @Test
+    fun parseValidSessionAnswerWithOptionalMediaSecretWifi() {
+        val json = """{"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"session-1234","transport":"wifi","media_port":19002,"video":$videoJson,"audio":$audioJson,"security":{"token":"$token","media_secret_hex":"$keyHex"}}"""
+        val answer = ProtocolParser.parseSessionAnswer(json)
+        assertEquals(token, answer.security.token)
+        assertEquals(keyHex, answer.security.mediaSecretHex)
+    }
+
+    @Test
+    fun parseValidSessionAnswerUdpRequiresMediaSecret() {
+        val json = """{"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"session-1234","transport":"udp","media_port":19002,"video":$videoJson,"audio":$audioJson,"security":{"token":"$token","media_secret_hex":"$keyHex"}}"""
+        val answer = ProtocolParser.parseSessionAnswer(json)
+        assertEquals("udp", answer.transport)
+        assertEquals(token, answer.security.token)
+        assertEquals(keyHex, answer.security.mediaSecretHex)
+    }
+
+    @Test
+    fun rejectSessionAnswerUdpMissingMediaSecret() {
+        val json = """{"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"session-1234","transport":"udp","media_port":19002,"video":$videoJson,"audio":$audioJson,"security":{"token":"$token"}}"""
+        assertFailsWith<Exception> { ProtocolParser.parseSessionAnswer(json) }
+    }
+
+    @Test
+    fun rejectSessionAnswerUdpBadMediaSecret() {
+        val json = """{"type":"session_answer","version":3,"device_id":"mac-device-1","session_id":"session-1234","transport":"udp","media_port":19002,"video":$videoJson,"audio":$audioJson,"security":{"token":"$token","media_secret_hex":"short"}}"""
+        assertFailsWith<Exception> { ProtocolParser.parseSessionAnswer(json) }
+    }
+
+    @Test
     fun parseValidKeyframeRequestAndLifecycle() {
         val keyframe = ProtocolParser.parseKeyframeRequest(
             """{"type":"keyframe_request","version":3,"device_id":"mac-device-1","session_id":"session-1234","ssrc":305419896,"reason":"packet_loss"}"""

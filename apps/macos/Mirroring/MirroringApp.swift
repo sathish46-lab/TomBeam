@@ -215,7 +215,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
                 onConnectionFailed?(failure, peerFingerprint)
                 return
             }
-            connectionMode = offer.transport == "wifi" ? .wifi : .usb
+            connectionMode = .none
             sessionId = offer.sessionId
             let newReceiver = makeReceiver(peerFingerprint: peerFingerprint)
             receiver = newReceiver
@@ -281,7 +281,29 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
                 self?.lastFrameTimeMs = Int64(Date().timeIntervalSince1970 * 1000)
             }
         }
+        created.onMediaPeer = { [weak self] host in
+            DispatchQueue.main.async {
+                self?.mediaPeerConnected(host: host)
+            }
+        }
         return created
+    }
+
+    private func mediaPeerConnected(host: String) {
+        guard receiverState == .connecting || receiverState == .receiving else { return }
+        connectionMode = Self.connectionMode(forPeerHost: host)
+        os_log("MirroringSessionHandler: media peer connected host=%{public}@ mode=%{public}@",
+               log: Self.log, type: .info, host, connectionMode.rawValue)
+    }
+
+    static func connectionMode(forPeerHost host: String) -> ConnectionMode {
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == "localhost" || normalized == "::1" ||
+            normalized == "127.0.0.1" || normalized.hasPrefix("127.") ||
+            normalized.hasPrefix("::ffff:127.") {
+            return .usb
+        }
+        return .wifi
     }
 
     private func handleReceiverFailure(sessionId failedSessionId: String,

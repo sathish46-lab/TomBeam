@@ -4,6 +4,8 @@ import android.content.Context
 import com.mirroring.android.domain.TestControlHost
 import java.net.InetSocketAddress
 import java.net.Socket
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 enum class TransportMode(val key: String) {
     AUTO("auto"),
@@ -19,10 +21,13 @@ enum class TransportMode(val key: String) {
 object TransportModeStore {
     private const val PREFS = "mirroring_settings"
     private const val KEY = "transport_mode"
+    private val _mode = MutableStateFlow(TransportMode.AUTO)
+    val mode: StateFlow<TransportMode> = _mode
 
     fun read(context: Context): TransportMode {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
         val mode = TransportMode.fromKey(raw)
+        _mode.value = mode
         TestControlHost.mode = mode.key
         return mode
     }
@@ -31,6 +36,7 @@ object TransportModeStore {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY, mode.key)
             .apply()
+        _mode.value = mode
         TestControlHost.mode = mode.key
     }
 }

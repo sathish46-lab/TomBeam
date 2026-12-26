@@ -6,6 +6,8 @@ import android.content.Intent
 import android.util.Log
 import com.mirroring.android.domain.TestControlHost
 import com.mirroring.android.screen.session.ShareSession
+import com.mirroring.android.usb.TransportMode
+import com.mirroring.android.usb.TransportModeStore
 
 private const val TAG = "MirroringTest"
 
@@ -32,28 +34,30 @@ class TestControlReceiver : BroadcastReceiver() {
         }
 
         when (cmd) {
-            "set_mode" -> handleSetMode(intent)
+            "set_mode" -> handleSetMode(context, intent)
             "set_quality" -> handleSetQuality(intent)
             "query" -> handleQuery(context)
             else -> setResultCode(0)
         }
     }
 
-    private fun handleSetMode(intent: Intent?) {
+    private fun handleSetMode(context: Context, intent: Intent?) {
         val mode = intent?.getStringExtra("mode") ?: run {
             setResultCode(0)
             return
         }
-        // Only "auto" and "wifi" are real modes today. "usb" returns 0
-        // until the USB media path exists (TESTCONTRACT.md).
-        when (mode) {
-            "auto", "wifi" -> {
-                TestControlHost.mode = mode
-                setResultCode(1)
-            }
-            "usb" -> setResultCode(0)
-            else -> setResultCode(0)
+        val transport = when (mode) {
+            "auto" -> TransportMode.AUTO
+            "wifi" -> TransportMode.WIFI
+            "usb" -> TransportMode.USB
+            else -> null
         }
+        if (transport == null) {
+            setResultCode(0)
+            return
+        }
+        TransportModeStore.write(context, transport)
+        setResultCode(1)
     }
 
     private fun handleSetQuality(intent: Intent?) {
@@ -64,10 +68,14 @@ class TestControlReceiver : BroadcastReceiver() {
     }
 
     private fun handleQuery(context: Context) {
+        val store = com.mirroring.android.domain.PairingStore(context = context)
+        val shareEnabled = store.pairedDevicesSnapshot.isNotEmpty()
         val sharing = ShareSession.isSharing()
         val mode = TestControlHost.mode
         val status = if (sharing) "connected" else "paired_offline"
-        Log.i(TAG, "TESTSTATE mode=$mode status=$status share_enabled=$sharing sharing=${if (sharing) "true" else "false"}")
+        TestControlHost.shareEnabled = shareEnabled
+        TestControlHost.sharing = if (sharing) "true" else "false"
+        Log.i(TAG, "TESTSTATE mode=$mode status=$status share_enabled=$shareEnabled sharing=${if (sharing) "true" else "false"}")
         setResultCode(1)
     }
 

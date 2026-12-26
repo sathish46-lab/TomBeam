@@ -84,6 +84,7 @@ struct SessionSecurity: Equatable {
 
 struct SessionAnswerSecurity: Equatable {
     let token: String
+    let mediaSecretHex: String?
 }
 
 struct SessionOffer: Equatable {
@@ -111,7 +112,11 @@ struct SessionAnswer: Equatable {
     let security: SessionAnswerSecurity
 
     var jsonObject: [String: Any] {
-        [
+        var securityDict: [String: Any] = ["token": security.token]
+        if let mediaSecretHex = security.mediaSecretHex {
+            securityDict["media_secret_hex"] = mediaSecretHex
+        }
+        return [
             "type": type,
             "version": version,
             "device_id": deviceId,
@@ -120,7 +125,7 @@ struct SessionAnswer: Equatable {
             "media_port": mediaPort,
             "video": video.jsonObject,
             "audio": audio.jsonObject,
-            "security": ["token": security.token],
+            "security": securityDict,
         ]
     }
 }
@@ -195,7 +200,7 @@ enum SignalingParser {
     static let version = 3
 
     private static let directions: Set<String> = ["android_to_mac", "mac_to_android"]
-    private static let transports: Set<String> = ["wifi", "usb"]
+    private static let transports: Set<String> = ["wifi", "usb", "udp"]
     private static let mediaTokenPattern = "^[A-Za-z0-9_-]{32,256}$"
     private static let videoCodecs: Set<String> = ["h264", "hevc"]
     private static let videoProfiles: Set<String> = ["constrained_baseline", "baseline", "main"]
@@ -352,9 +357,21 @@ enum SignalingParser {
             "transport", "media_port", "video", "audio", "security",
         ]))
         let securityJSON = try object(json, "security")
-        try rejectExtra(securityJSON, allowed: Set(["token"]))
+        try rejectExtra(securityJSON, allowed: Set(["token", "media_secret_hex"]))
         let token = try string(securityJSON, "token")
         guard matches(token, mediaTokenPattern) else { throw SignalingError.invalidField("token") }
+        var mediaSecretHex: String? = nil
+        if let hex = securityJSON["media_secret_hex"] as? String {
+            guard matches(hex, "^[0-9a-f]{64}$") else {
+                throw SignalingError.invalidField("media_secret_hex")
+            }
+            mediaSecretHex = hex
+        }
+        if let transport = try? enumString(json, "transport", allowed: transports), transport == "udp" {
+            guard mediaSecretHex != nil else {
+                throw SignalingError.missingField("media_secret_hex")
+            }
+        }
         return .sessionAnswer(SessionAnswer(
             version: version,
             deviceId: json["device_id"] as! String,
@@ -363,7 +380,7 @@ enum SignalingParser {
             mediaPort: try intInRange(json, "media_port", 1024...65535),
             video: try parseVideo(try object(json, "video")),
             audio: try parseAudio(try object(json, "audio")),
-            security: SessionAnswerSecurity(token: token)
+            security: SessionAnswerSecurity(token: token, mediaSecretHex: mediaSecretHex)
         ))
     }
 

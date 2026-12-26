@@ -6,8 +6,8 @@ import Security
 /// Receives raw-media TCP stream from Android for one session.
 /// The listener requires mutual TLS with the paired phone certificate, accepts
 /// exactly one connection carrying the single-use session token, then closes
-/// the listener. Owns the framing parser (0x01 video NALs) and control channel
-/// (0x02 maxEdge/bitrateMbps) back to Android.
+/// the listener. Owns the framing parser (0x05 video frames, legacy 0x01 NALs)
+/// and control channel (0x02 maxEdge/bitrateMbps) back to Android.
 final class TcpMediaReceiver {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "TcpMedia")
 
@@ -33,6 +33,7 @@ final class TcpMediaReceiver {
 
     private var remoteSsrc: UInt32 = 0
     private var lastRttMs: Int = 0
+    private var frameSequence: UInt32 = 0
 
     var onAnswer: ((SessionAnswer) -> Void)?
     var onConnectionFailed: ((String, String) -> Void)?
@@ -41,6 +42,7 @@ final class TcpMediaReceiver {
     var onVideoBytes: ((Int) -> Void)?
     var onRttUpdated: ((Int) -> Void)?
     var onHeartbeat: (() -> Void)?
+    var onMediaPeer: ((String) -> Void)?
 
     init(
         expectedPeerFingerprint: String,
@@ -189,7 +191,7 @@ final class TcpMediaReceiver {
             mediaPort: Int(port),
             video: offer.video,
             audio: offer.audio,
-            security: SessionAnswerSecurity(token: expectedToken)
+            security: SessionAnswerSecurity(token: expectedToken, mediaSecretHex: nil)
         )
         os_log("TcpMediaReceiver: MEDIA_STEP 3/8 media port and host chosen port=%{public}d",
                log: Self.log, type: .info, Int(port))
@@ -319,6 +321,9 @@ final class TcpMediaReceiver {
         authorized = true
         cancelDeadline()
         connectionReady = true
+        if let host = Self.remoteHost(of: connection) {
+            onMediaPeer?(host)
+        }
         listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
@@ -386,11 +391,14 @@ final class TcpMediaReceiver {
             streamBuffer.removeFirst(5 + len)
 
             switch type {
-            case 0x01: // video NAL
+            case 0x05: // complete video frame (timestamp + keyframe + NAL list)
+                parseVideoFrame(payload)
+            case 0x01: // legacy single video NAL
                 onVideoBytes?(payload.count)
+                frameSequence &+= 1
                 onVideoFrame?(VideoFrame(
                     timestamp: 0,
-                    frameSequence: 0,
+                    frameSequence: frameSequence,
                     keyframe: isKeyframe(nal: payload),
                     nals: [payload]
                 ))
@@ -409,6 +417,59 @@ final class TcpMediaReceiver {
                 os_log("TcpMediaReceiver: unknown frame type %{public}d", log: Self.log, type: .error, type)
             }
         }
+    }
+
+    private func parseVideoFrame(_ payload: [UInt8]) {
+        guard payload.count >= 11 else {
+            os_log("TcpMediaReceiver: truncated video frame header %{public}d",
+                   log: Self.log, type: .error, payload.count)
+            return
+        }
+        let timestampUs = UInt64(bitPattern: Self.readI64(Array(payload[0..<8])))
+        let flags = payload[8]
+        let nalCount = Int((UInt16(payload[9]) << 8) | UInt16(payload[10]))
+        guard nalCount > 0, nalCount <= 4096 else {
+            os_log("TcpMediaReceiver: invalid video frame nal_count %{public}d",
+                   log: Self.log, type: .error, nalCount)
+            return
+        }
+        var pos = 11
+        var nals: [[UInt8]] = []
+        nals.reserveCapacity(nalCount)
+        var totalBytes = 0
+        for _ in 0..<nalCount {
+            guard pos + 4 <= payload.count else {
+                os_log("TcpMediaReceiver: truncated NAL length", log: Self.log, type: .error)
+                return
+            }
+            let len = Int((UInt32(payload[pos]) << 24) |
+                          (UInt32(payload[pos + 1]) << 16) |
+                          (UInt32(payload[pos + 2]) << 8) |
+                          UInt32(payload[pos + 3]))
+            pos += 4
+            guard len > 0, len <= 4_000_000, pos + len <= payload.count else {
+                os_log("TcpMediaReceiver: invalid NAL length %{public}d", log: Self.log, type: .error, len)
+                return
+            }
+            nals.append(Array(payload[pos..<(pos + len)]))
+            totalBytes += len
+            pos += len
+        }
+        guard pos == payload.count else {
+            os_log("TcpMediaReceiver: trailing video frame bytes", log: Self.log, type: .error)
+            return
+        }
+        let idr = nals.contains { isKeyframe(nal: $0) }
+        let keyframe = (flags & 0x01) != 0 || idr
+        frameSequence &+= 1
+        let ts90k = UInt32(truncatingIfNeeded: (timestampUs &* 90) / 1000)
+        onVideoBytes?(totalBytes)
+        onVideoFrame?(VideoFrame(
+            timestamp: ts90k,
+            frameSequence: frameSequence,
+            keyframe: keyframe,
+            nals: nals
+        ))
     }
 
     /// Reply to an Android ping with a 0x04 pong echoing the 8-byte timestamp.
@@ -468,6 +529,7 @@ final class TcpMediaReceiver {
         authorized = false
         expectedToken = ""
         sessionId = ""
+        frameSequence = 0
         streamBuffer.removeAll()
         authBuffer.removeAll()
         onAnswer = nil
@@ -477,6 +539,12 @@ final class TcpMediaReceiver {
         onVideoBytes = nil
         onRttUpdated = nil
         onHeartbeat = nil
+        onMediaPeer = nil
+    }
+
+    private static func remoteHost(of connection: NWConnection) -> String? {
+        guard case .hostPort(let host, _) = connection.endpoint else { return nil }
+        return "\(host)"
     }
 
     private static func generateToken(minLength: Int) -> String? {

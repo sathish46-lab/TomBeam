@@ -30,11 +30,6 @@ final class MirroringSessionReceiver {
 
     private var stopped = false
     private var lastKeyframeRequestMs: Int64 = 0
-    /// Decode backlog: frames received but not yet decoded.
-    /// If > 3 frames wait, skip to the next keyframe.
-    private var decodeBacklog: Int64 {
-        framesReceived - framesDecoded
-    }
 
     var onAnswer: ((SessionAnswer) -> Void)?
     var onKeyframeRequest: ((KeyframeRequest) -> Void)?
@@ -42,6 +37,7 @@ final class MirroringSessionReceiver {
     var onDecodedFrame: ((CGSize) -> Void)?
     var onConnectionFailed: ((String, String, String) -> Void)?
     var onHeartbeat: (() -> Void)?
+    var onMediaPeer: ((String) -> Void)?
 
     init() {
         queue.setSpecific(key: queueKey, value: ())
@@ -112,6 +108,9 @@ final class MirroringSessionReceiver {
         newMedia.onHeartbeat = { [weak self] in
             self?.onHeartbeat?()
         }
+        newMedia.onMediaPeer = { [weak self] host in
+            self?.onMediaPeer?(host)
+        }
         newMedia.onVideoBytes = { [weak self] byteCount in
             guard let self else { return }
             self.statsLock.lock()
@@ -122,19 +121,7 @@ final class MirroringSessionReceiver {
             guard let self else { return }
             self.statsLock.lock()
             self.framesReceived += 1
-            let backlog = self.decodeBacklog
             self.statsLock.unlock()
-            // Decode backlog rule: if more than 3 frames wait, skip to the
-            // next keyframe, request one, and render the newest decoded frame
-            // with no presentation delay.
-            if backlog > 3 {
-                if !frame.keyframe {
-                    // Skip non-key frames until the next keyframe arrives.
-                    self.requestKeyframe(reason: "decode_backlog")
-                    return
-                }
-                // Keyframe arrived after backlog — decode it to resync.
-            }
             self.decoder?.decode(frame)
         }
 
@@ -258,6 +245,7 @@ final class MirroringSessionReceiver {
         onDecodedFrame = nil
         onConnectionFailed = nil
         onHeartbeat = nil
+        onMediaPeer = nil
         os_log("MirroringSessionReceiver: session stopped", log: Self.log, type: .info)
     }
 
