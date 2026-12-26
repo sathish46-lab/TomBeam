@@ -144,10 +144,15 @@
     "answer_security": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["token"],
-      "description": "Single-use media authorization token for this session and the authenticated phone certificate.",
+      "required": ["token", "media_secret_hex"],
+      "description": "Single-use media authorization token and media encryption secret for this session.",
       "properties": {
-        "token": { "$ref": "#/$defs/media_token" }
+        "token": { "$ref": "#/$defs/media_token" },
+        "media_secret_hex": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "32-byte media encryption secret, hex-encoded. Used to derive per-direction AES-128-GCM keys via HKDF-SHA256. Never logged."
+        }
       }
     },
     "version": {

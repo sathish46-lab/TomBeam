@@ -94,8 +94,8 @@ final class ReplayWindow {
         self.seen = [Bool](repeating: false, count: max(1, windowSize))
     }
 
-    func accept(_ sequence: UInt32) -> Bool {
-        let value = Int64(sequence)
+    func accept(_ sequence: UInt64) -> Bool {
+        let value = Int64(bitPattern: sequence)
         if !initialized {
             initialized = true
             highest = value

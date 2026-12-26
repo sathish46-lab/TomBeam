@@ -3,8 +3,11 @@ package com.mirroring.android.debug
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import com.mirroring.android.domain.TestControlHost
 import com.mirroring.android.screen.session.ShareSession
+
+private const val TAG = "MirroringTest"
 
 /**
  * Debug-only broadcast receiver for test control.
@@ -31,7 +34,7 @@ class TestControlReceiver : BroadcastReceiver() {
         when (cmd) {
             "set_mode" -> handleSetMode(intent)
             "set_quality" -> handleSetQuality(intent)
-            "query" -> handleQuery()
+            "query" -> handleQuery(context)
             else -> setResultCode(0)
         }
     }
@@ -60,11 +63,12 @@ class TestControlReceiver : BroadcastReceiver() {
         setResultCode(0)
     }
 
-    private fun handleQuery() {
-        // No real preflight check exists yet. Return 0 so matrix.sh
-        // reports NOT BUILT for preflight-dependent tests
-        // (TESTCONTRACT.md).
-        setResultCode(0)
+    private fun handleQuery(context: Context) {
+        val sharing = ShareSession.isSharing()
+        val mode = TestControlHost.mode
+        val status = if (sharing) "connected" else "paired_offline"
+        Log.i(TAG, "TESTSTATE mode=$mode status=$status share_enabled=$sharing sharing=${if (sharing) "true" else "false"}")
+        setResultCode(1)
     }
 
     companion object {

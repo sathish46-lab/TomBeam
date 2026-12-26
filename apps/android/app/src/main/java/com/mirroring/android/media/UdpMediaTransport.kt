@@ -5,200 +5,128 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.SocketException
+import java.net.UnknownHostException
 
-class UdpMediaTransport(
-    private val localSsrc: Long,
-    private val remoteSsrc: Long,
-    keyHex: String,
-    saltHex: String,
+/// Direction of the UDP media stream. Each direction has its own
+/// key/salt derived from the media secret and its own packet counter.
+enum class UdpDirection {
+    /// Phone -> Mac
+    PHONE_TO_MAC,
+    /// Mac -> phone
+    MAC_TO_PHONE,
+}
+
+/// Android UDP media transport for Wi-Fi media (U2a).
+///
+/// Sends encrypted H.264 NALs over UDP to the Mac's media port.
+/// Uses the 26-byte UdpMediaHeader (cleartext) as AAD for AES-128-GCM.
+/// Keys and per-direction salts are derived from the session media secret
+/// via HKDF-SHA256. Nonce = 4-byte direction salt + 8-byte packet counter.
+///
+/// No receiver class yet (U2b). Control and session setup stay on
+/// mutual-TLS TCP.
+class UdpMediaTransport internal constructor(
+    private val crypto: UdpMediaCrypto,
+    private val direction: UdpDirection,
 ) {
-    private val socket = DatagramSocket(null).apply {
-        reuseAddress = true
-        bind(InetSocketAddress(0))
-    }
-    private val crypto = MediaCrypto(keyHex, saltHex)
-    private val packetizer = H264Packetizer()
-    private val replayWindow = ReplayWindow()
-    private val receiverLock = Any()
-    private var sequence: Long = 0
-    private var frameSequence: Long = 0
+    private val TAG = "UdpMediaTransport"
+    private val socket: DatagramSocket
+    private var remoteAddress: InetAddress? = null
+    private var remotePort: Int = 0
 
-    @Volatile private var remoteAddress: InetAddress? = null
-    @Volatile private var remotePort: Int = 0
-    @Volatile private var running = true
-    @Volatile private var receiverThread: Thread? = null
-    @Volatile var bytesSent: Long = 0
-        private set
-    @Volatile var framesSent: Long = 0
-        private set
+    /// Packet counter for this direction. Never reused or wrapped within a session.
+    private var counter: Long = 0
 
-    val localPort: Int get() = socket.localPort
-    val remoteSsrcValue: Long get() = remoteSsrc
-
-    fun setRemote(host: String, port: Int) {
-        remoteAddress = InetAddress.getByName(host)
-        remotePort = port
-        startReceiver()
-    }
-
-    private fun startReceiver() {
-        synchronized(receiverLock) {
-            if (receiverThread?.isAlive == true) return
-            running = true
-            val thread = Thread({ receiveLoop() }, "RawMediaReceiver")
-            receiverThread = thread
-            thread.start()
-        }
-    }
-
-    private fun receiveLoop() {
-        val buffer = ByteArray(2048)
-        socket.soTimeout = 500
-        while (running) {
-            try {
-                val packet = DatagramPacket(buffer, buffer.size)
-                socket.receive(packet)
-                val expectedAddress = remoteAddress ?: continue
-                if (expectedAddress != packet.address || packet.port != remotePort) continue
-                val datagram = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
-                val opened = crypto.open(datagram)
-                val header = opened.header
-                if (header.ssrc != remoteSsrc) continue
-                if (!replayWindow.accept(header.sequence)) continue
-                when (header.type) {
-                    MediaWire.TYPE_PING -> sendPong(header, opened.payload)
-                    MediaWire.TYPE_PONG -> onPong?.invoke(opened.payload)
-                    MediaWire.TYPE_KEYFRAME_REQUEST -> onKeyframeRequest?.invoke()
-                    else -> {}
-                }
-            } catch (e: java.net.SocketTimeoutException) {
-                // Poll running flag.
-            } catch (e: Exception) {
-                if (running) Log.w(TAG, "Media receive error: ${e.message}")
+    init {
+        try {
+            socket = DatagramSocket(null).apply {
+                reuseAddress = true
+                bind(InetSocketAddress(0))
             }
+        } catch (e: SocketException) {
+            throw IllegalStateException("Failed to create UDP socket", e)
         }
     }
 
-    var onPong: ((ByteArray) -> Unit)? = null
-    var onKeyframeRequest: (() -> Unit)? = null
+    val localPort: Int
+        get() = socket.localPort
 
-    @Synchronized
-    fun sendFrame(nals: List<ByteArray>, presentationTimeUs: Long, keyframe: Boolean): Int {
-        val address = remoteAddress ?: return 0
-        if (!running) return 0
-        val timestamp = ((presentationTimeUs / 1000L) * 90L) and 0xFFFF_FFFFL
-        val fragments = packetizer.packetize(nals, keyframe)
-        if (fragments.isEmpty()) return 0
-        frameSequence = (frameSequence + 1) and 0xFFFF_FFFFL
-        if (frameSequence == 0L) frameSequence = 1
-        var sent = 0
-        for (fragment in fragments) {
-            val header = MediaHeader(
-                type = MediaWire.TYPE_VIDEO,
-                flags = fragment.flags,
-                codec = MediaWire.CODEC_H264,
-                sequence = nextSequence(),
-                timestamp = timestamp,
-                ssrc = localSsrc,
-                frameSequence = frameSequence,
-                fragmentIndex = fragment.fragmentIndex,
-                fragmentCount = fragment.fragmentCount,
-                payloadLength = fragment.payload.size,
-            )
-            sent += send(header, fragment.payload, address)
+    /// Set the remote destination (Mac's UDP media port from session_answer).
+    fun setRemote(host: String, port: Int) {
+        try {
+            remoteAddress = InetAddress.getByName(host)
+            remotePort = port
+        } catch (e: UnknownHostException) {
+            Log.w(TAG, "Unknown host $host", e)
         }
-        if (sent > 0) {
-            bytesSent += sent
-            framesSent++
+    }
+
+    /// Send encrypted video NALs over UDP.
+    /// Fragments are created by H264Packetizer; each fragment becomes one datagram.
+    fun sendFrame(frameId: Long, captureTimeUs: Long, fragments: List<H264Fragment>): Int {
+        if (fragments.isEmpty() || remoteAddress == null) return 0
+        var sent = 0
+        val packetCount = fragments.size
+        for ((index, fragment) in fragments.withIndex()) {
+            counter++
+            val isKey = index == 0
+            val isLast = index == packetCount - 1
+            var flags = 0
+            if (isKey) flags = flags or UdpMediaHeader.FLAG_KEY
+            if (isLast) flags = flags or UdpMediaHeader.FLAG_LAST
+            val header = UdpMediaHeader(
+                version = 1,
+                flags = flags,
+                frameId = frameId,
+                packetIndex = index.toInt(),
+                packetCount = packetCount,
+                captureTimeUs = captureTimeUs,
+                counter = counter,
+            )
+            val headerBytes = header.encode()
+            val encrypted = crypto.seal(headerBytes, fragment.payload, counter)
+            val packet = DatagramPacket(encrypted, encrypted.size, remoteAddress, remotePort)
+            try {
+                socket.send(packet)
+                sent++
+            } catch (e: Exception) {
+                Log.w(TAG, "UDP send failed: ${e.message}")
+            }
         }
         return sent
     }
 
-    @Synchronized
-    fun sendPing(nowMs: Long): Boolean {
-        val address = remoteAddress ?: return false
-        if (!running) return false
+    /// Send a ping with 8-byte timestamp payload.
+    fun sendPing(timestampUs: Long): Boolean {
+        if (remoteAddress == null) return false
+        counter++
+        val header = UdpMediaHeader(
+            version = 1,
+            flags = 0,
+            frameId = 0,
+            packetIndex = 0,
+            packetCount = 1,
+            captureTimeUs = timestampUs,
+            counter = counter,
+        )
+        val headerBytes = header.encode()
         val payload = ByteArray(8)
-        writeLong(payload, 0, nowMs)
-        val header = MediaHeader(
-            type = MediaWire.TYPE_PING,
-            flags = 0,
-            codec = MediaWire.CODEC_NONE,
-            sequence = nextSequence(),
-            timestamp = (nowMs and 0xFFFF_FFFFL),
-            ssrc = localSsrc,
-            frameSequence = 0,
-            fragmentIndex = 0,
-            fragmentCount = 1,
-            payloadLength = payload.size,
-        )
-        return send(header, payload, address) > 0
-    }
-
-    @Synchronized
-    private fun sendPong(pingHeader: MediaHeader, payload: ByteArray) {
-        val address = remoteAddress ?: return
-        if (!running) return
-        val header = MediaHeader(
-            type = MediaWire.TYPE_PONG,
-            flags = 0,
-            codec = MediaWire.CODEC_NONE,
-            sequence = nextSequence(),
-            timestamp = pingHeader.timestamp,
-            ssrc = localSsrc,
-            frameSequence = 0,
-            fragmentIndex = 0,
-            fragmentCount = 1,
-            payloadLength = payload.size,
-        )
-        send(header, payload, address)
-    }
-
-    @Synchronized
-    private fun send(header: MediaHeader, payload: ByteArray, address: InetAddress): Int {
-        return try {
-            val datagram = crypto.seal(header, payload)
-            if (datagram.size > MediaWire.MAX_DATAGRAM_SIZE) {
-                Log.w(TAG, "Dropping oversized media datagram ${datagram.size}")
-                return 0
-            }
-            socket.send(DatagramPacket(datagram, datagram.size, address, remotePort))
-            datagram.size
-        } catch (e: Exception) {
-            Log.w(TAG, "UDP send failed: ${e.message}")
-            0
+        for (i in 0 until 8) {
+            payload[i] = ((timestampUs ushr (56 - i * 8)) and 0xFFL).toByte()
         }
-    }
-
-    private fun nextSequence(): Long {
-        sequence = (sequence + 1) and 0xFFFF_FFFFL
-        if (sequence == 0L) sequence = 1
-        return sequence
+        return try {
+            val encrypted = crypto.seal(headerBytes, payload, counter)
+            val packet = DatagramPacket(encrypted, encrypted.size, remoteAddress, remotePort)
+            socket.send(packet)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "UDP ping send failed: ${e.message}")
+            false
+        }
     }
 
     fun close() {
-        running = false
         try { socket.close() } catch (_: Exception) {}
-        receiverThread?.interrupt()
-        receiverThread = null
-    }
-
-    companion object {
-        private const val TAG = "UdpMediaTransport"
-        fun reverseSsrc(ssrc: Long): Long = (ssrc xor 0xFFFF_FFFFL) and 0xFFFF_FFFFL
-
-        fun writeLong(bytes: ByteArray, offset: Int, value: Long) {
-            for (i in 7 downTo 0) {
-                bytes[offset + (7 - i)] = ((value ushr (i * 8)) and 0xFF).toByte()
-            }
-        }
-
-        fun readLong(bytes: ByteArray, offset: Int = 0): Long {
-            var value = 0L
-            for (i in 0 until 8) {
-                value = (value shl 8) or (bytes[offset + i].toLong() and 0xFF)
-            }
-            return value
-        }
     }
 }
