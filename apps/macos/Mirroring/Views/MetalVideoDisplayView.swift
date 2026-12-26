@@ -16,12 +16,18 @@ final class MetalVideoDisplayView: NSView, VideoSink {
     #include <metal_stdlib>
     using namespace metal;
 
+    struct Uniforms {
+        float2 scale;
+        float2 offset;
+    };
+
     struct VertexOut {
         float4 position [[position]];
         float2 texCoord;
     };
 
-    vertex VertexOut vertex_pass_through(uint vid [[vertex_id]]) {
+    vertex VertexOut vertex_pass_through(uint vid [[vertex_id]],
+                                         constant Uniforms& uniforms [[buffer(0)]]) {
         const float4 positions[4] = {
             float4(-1.0, -1.0, 0.0, 1.0),
             float4(1.0, -1.0, 0.0, 1.0),
@@ -35,7 +41,11 @@ final class MetalVideoDisplayView: NSView, VideoSink {
             float2(1.0, 0.0)
         };
         VertexOut out;
-        out.position = positions[vid];
+        // Apply aspect-fit scale and offset so the video is not stretched.
+        var pos = positions[vid];
+        pos.x = pos.x * uniforms.scale.x + uniforms.offset.x;
+        pos.y = pos.y * uniforms.scale.y + uniforms.offset.y;
+        out.position = pos;
         out.texCoord = texCoords[vid];
         return out;
     }
@@ -54,6 +64,7 @@ final class MetalVideoDisplayView: NSView, VideoSink {
     private let sampler: MTLSamplerState
 
     private var currentTexture: MTLTexture?
+    private var uniformsBuffer: MTLBuffer?
     private let textureLock = NSLock()
 
     override init(frame frameRect: NSRect) {
@@ -85,6 +96,7 @@ final class MetalVideoDisplayView: NSView, VideoSink {
         samplerDescriptor.sAddressMode = .clampToEdge
         samplerDescriptor.tAddressMode = .clampToEdge
         self.sampler = device.makeSamplerState(descriptor: samplerDescriptor)!
+        uniformsBuffer = device.makeBuffer(length: 16, options: .storageModeShared)
 
         super.init(frame: frameRect)
         commonInit()
@@ -117,6 +129,7 @@ final class MetalVideoDisplayView: NSView, VideoSink {
         samplerDescriptor.sAddressMode = .clampToEdge
         samplerDescriptor.tAddressMode = .clampToEdge
         self.sampler = device.makeSamplerState(descriptor: samplerDescriptor)!
+        uniformsBuffer = device.makeBuffer(length: 16, options: .storageModeShared)
 
         super.init(coder: coder)
         commonInit()
@@ -202,10 +215,40 @@ extension MetalVideoDisplayView: MTKViewDelegate {
 
         textureLock.lock()
         let texture = currentTexture
+        let texSize = texture != nil ? CGSize(width: texture!.width, height: texture!.height) : .zero
         textureLock.unlock()
+
+        // Calculate aspect-fit: fit texture inside view bounds, letterbox/pillarbox the rest.
+        let viewSize = view.drawableSize
+        var scaleX: Float = 1, scaleY: Float = 1, offX: Float = 0, offY: Float = 0
+        if texSize.width > 0 && texSize.height > 0 {
+            let viewAspect = viewSize.width / viewSize.height
+            let texAspect = texSize.width / texSize.height
+            if texAspect > viewAspect {
+                // Texture is wider: fit width, letterbox top/bottom
+                scaleX = Float(viewSize.width / texSize.width)
+                scaleY = scaleX
+                offY = Float((viewSize.height - texSize.height * CGFloat(scaleY)) / 2.0 / viewSize.height)
+            } else {
+                // Texture is taller: fit height, pillarbox left/right
+                scaleY = Float(viewSize.height / texSize.height)
+                scaleX = scaleY
+                offX = Float((viewSize.width - texSize.width * CGFloat(scaleX)) / 2.0 / viewSize.width)
+            }
+        }
+
+        // Upload uniforms (scaleX, scaleY, offX, offY)
+        if let buf = uniformsBuffer {
+            let ptr = buf.contents()
+            ptr.storeBytes(of: scaleX, as: Float.self)
+            ptr.storeBytes(of: scaleY, toByteOffset: 4, as: Float.self)
+            ptr.storeBytes(of: offX, toByteOffset: 8, as: Float.self)
+            ptr.storeBytes(of: offY, toByteOffset: 12, as: Float.self)
+        }
 
         renderEncoder.label = "Mirroring Frame"
         renderEncoder.setRenderPipelineState(renderPipelineState)
+        renderEncoder.setVertexBuffer(uniformsBuffer, offset: 0, index: 0)
         renderEncoder.setFragmentTexture(texture, index: 0)
         renderEncoder.setFragmentSamplerState(sampler, index: 0)
         renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)

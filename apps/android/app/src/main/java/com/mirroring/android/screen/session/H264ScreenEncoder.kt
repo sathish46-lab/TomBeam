@@ -24,7 +24,7 @@ class H264ScreenEncoder(
     private val context: Context,
     private val resultCode: Int,
     private val resultData: Intent,
-    private var bitrateBps: Int = 6_000_000,
+    private var bitrateBps: Int = 10_000_000,
     private var fps: Int = 30,
     private val onFrame: (List<ByteArray>, Long, Boolean) -> Unit,
     private val onError: (String) -> Unit,
@@ -53,7 +53,7 @@ class H264ScreenEncoder(
         @Volatile var pps: ByteArray? = null
     }
 
-    fun currentCaptureSize(maxCap: Int = 1920): Pair<Int, Int> {
+    fun currentCaptureSize(maxCap: Int = 2560): Pair<Int, Int> {
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
         (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
@@ -80,7 +80,12 @@ class H264ScreenEncoder(
     fun computeTargetSize(maxEdge: Int): Pair<Int, Int> {
         val cap = maxOf(1920, maxEdge).coerceAtMost(3840)
         val (w, h) = currentCaptureSize(maxCap = cap)
-        val scale = if (maxEdge <= 0) 1f else maxEdge.toFloat() / maxOf(w, h).coerceAtLeast(1)
+        val maxDim = maxOf(w, h)
+        // If requested edge is >= native max dimension, don't downscale.
+        if (maxEdge <= 0 || maxEdge >= maxDim) {
+            return w to h
+        }
+        val scale = maxEdge.toFloat() / maxDim.toFloat()
         var nw = (w * scale).toInt()
         var nh = (h * scale).toInt()
         nw = (nw / 16 * 16).coerceIn(16, 3840)
@@ -237,7 +242,7 @@ class H264ScreenEncoder(
         var pps: ByteArray? = null
         while (running && current?.running == true) {
             try {
-                val index = codec.dequeueOutputBuffer(bufferInfo, 10_000)
+                val index = codec.dequeueOutputBuffer(bufferInfo, 1_000)
                 when {
                     index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val updated = codec.outputFormat
@@ -405,8 +410,8 @@ class H264ScreenEncoder(
                 height = fallback.heightPixels
             }
             val maxDim = maxOf(width, height)
-            if (maxDim > 1920) {
-                val scale = 1920f / maxDim
+            if (maxDim > 2560) {
+                val scale = 2560f / maxDim
                 width = (width * scale).toInt()
                 height = (height * scale).toInt()
             }

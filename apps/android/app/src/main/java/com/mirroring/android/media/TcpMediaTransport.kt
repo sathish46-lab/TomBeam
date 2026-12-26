@@ -41,7 +41,7 @@ class TcpMediaTransport(
     private val sessionId: String,
     private val token: String,
     private val connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
-    private val sendBufferSize: Int = 128 * 1024,
+    private val sendBufferSize: Int = 16 * 1024,
 ) : MediaTransport {
     companion object {
         const val TAG = "TcpMediaTransport"
@@ -53,7 +53,7 @@ class TcpMediaTransport(
         const val MAX_NAL_LEN = 4_000_000
         const val MAX_FRAME_PAYLOAD = 16_000_000
         const val CONNECT_TIMEOUT_MS = 10_000
-        const val READ_TIMEOUT_MS = 5_000
+        const val READ_TIMEOUT_MS = 2_000
         const val MAX_QUEUED_FRAMES = 1
         const val DROP_SYNC_INTERVAL_MS = 500L
 
@@ -148,8 +148,8 @@ class TcpMediaTransport(
             )
             ssl.setSendBufferSize(sendBufferSize)
             Log.i(TAG, "SO_SNDBUF set to $sendBufferSize bytes on $host:$port")
-            val input = DataInputStream(BufferedInputStream(ssl.inputStream))
-            val output = DataOutputStream(BufferedOutputStream(ssl.outputStream))
+            val input = DataInputStream(ssl.inputStream)
+            val output = DataOutputStream(ssl.outputStream)
             output.write("MRM1 $sessionId $token\n".toByteArray(Charsets.UTF_8))
             output.flush()
             Log.i(TAG, "MEDIA_STEP 7/8 token sent session=$sessionId")
