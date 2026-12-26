@@ -35,6 +35,7 @@ class TestControlReceiver : BroadcastReceiver() {
 
         when (cmd) {
             "set_mode" -> handleSetMode(context, intent)
+            "set_media" -> handleSetMedia(intent)
             "set_quality" -> handleSetQuality(intent)
             "query" -> handleQuery(context)
             else -> setResultCode(0)
@@ -60,6 +61,20 @@ class TestControlReceiver : BroadcastReceiver() {
         setResultCode(1)
     }
 
+    private fun handleSetMedia(intent: Intent?) {
+        val media = intent?.getStringExtra("media") ?: run {
+            setResultCode(0)
+            return
+        }
+        when (media) {
+            "tcp", "udp", "auto" -> {
+                TestControlHost.mediaTransport = media
+                setResultCode(1)
+            }
+            else -> setResultCode(0)
+        }
+    }
+
     private fun handleSetQuality(intent: Intent?) {
         val res = intent?.getStringExtra("res")
         val fps = intent?.getIntExtra("fps", -1)
@@ -75,7 +90,7 @@ class TestControlReceiver : BroadcastReceiver() {
         val status = if (sharing) "connected" else "paired_offline"
         TestControlHost.shareEnabled = shareEnabled
         TestControlHost.sharing = if (sharing) "true" else "false"
-        Log.i(TAG, "TESTSTATE mode=$mode status=$status share_enabled=$shareEnabled sharing=${if (sharing) "true" else "false"}")
+        Log.i(TAG, "TESTSTATE mode=$mode media=${TestControlHost.mediaTransport} status=$status share_enabled=$shareEnabled sharing=${if (sharing) "true" else "false"}")
         setResultCode(1)
     }
 

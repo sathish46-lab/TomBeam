@@ -49,6 +49,9 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     /// Not the signaling address.
     var connectionMode: ConnectionMode = .none
 
+    /// Media sub-transport within Wi-Fi: "tcp", "udp", or "none". For TESTSTATE logging.
+    var mediaTransport: String = "none"
+
     /// Current session id (first 8 chars logged in TESTSTATE).
     var sessionId: String? = nil
 
@@ -157,6 +160,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         lastFrameTimeMs = 0
         framesPerSecond = 0
         connectionMode = .none
+        mediaTransport = "none"
         sessionId = nil
         videoSize = .zero
         receiverState = .idle
@@ -216,6 +220,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
                 return
             }
             connectionMode = .none
+            mediaTransport = (offer.transport == "udp") ? "udp" : "tcp"
             sessionId = offer.sessionId
             let newReceiver = makeReceiver(peerFingerprint: peerFingerprint)
             receiver = newReceiver
@@ -353,6 +358,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         lastFrameTimeMs = 0
         framesPerSecond = 0
         connectionMode = .none
+        mediaTransport = "none"
         receiverState = .lost
         onConnectionLost?()
     }
@@ -366,10 +372,11 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         testStateTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             let sessionShort = self.sessionId.map { String($0.prefix(8)) } ?? "none"
-            os_log("TESTSTATE state=%{public}@ mode=%{public}@ fps=%{public}d size=%{public}dx%{public}d session=%{public}@",
+            os_log("TESTSTATE state=%{public}@ mode=%{public}@ media=%{public}@ fps=%{public}d size=%{public}dx%{public}d session=%{public}@",
                    log: Self.testLog, type: .info,
                    self.receiverState.rawValue,
                    self.connectionMode.rawValue,
+                   self.mediaTransport,
                    self.framesPerSecond,
                    Int(self.videoSize.width),
                    Int(self.videoSize.height),

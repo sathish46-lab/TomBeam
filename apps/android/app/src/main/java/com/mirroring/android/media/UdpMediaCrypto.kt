@@ -1,8 +1,10 @@
 package com.mirroring.android.media
 
 import java.security.SecureRandom
+import java.security.MessageDigest
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -85,6 +87,44 @@ class UdpMediaCrypto internal constructor(
 
         fun saltHex(salt: ByteArray): String = buildString(salt.size * 2) {
             for (b in salt) append("%02x".format(b.toInt() and 0xFF))
+        }
+
+        /// HKDF-SHA256 (RFC 5869) with zero salt. Derives a 16-byte AES key
+        /// and 4-byte packet salt from the 32-byte media secret.
+        fun derive(secret: ByteArray, info: String): UdpMediaCrypto {
+            require(secret.size == 32) { "media secret must be 32 bytes" }
+            val prk = hkdfExtract(secret, info)
+            val expanded = hkdfExpand(prk, info, 20)
+            val key = expanded.copyOfRange(0, 16)
+            val salt = expanded.copyOfRange(16, 20)
+            return UdpMediaCrypto(key = key, salt = salt)
+        }
+
+        private fun hkdfExtract(ikm: ByteArray, info: String): ByteArray {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(ByteArray(32), "HmacSHA256")) // zero salt
+            return mac.doFinal(ikm)
+        }
+
+        private fun hkdfExpand(prk: ByteArray, info: String, length: Int): ByteArray {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(prk, "HmacSHA256"))
+            val infoBytes = info.toByteArray(Charsets.UTF_8)
+            val output = ByteArray(length)
+            var t = ByteArray(0)
+            var counter = 1
+            var offset = 0
+            while (offset < length) {
+                mac.update(t)
+                mac.update(infoBytes)
+                mac.update(counter.toByte())
+                t = mac.doFinal()
+                val copy = minOf(t.size, length - offset)
+                System.arraycopy(t, 0, output, offset, copy)
+                offset += copy
+                counter++
+            }
+            return output
         }
     }
 }

@@ -29,7 +29,7 @@ enum class UdpDirection {
 class UdpMediaTransport internal constructor(
     private val crypto: UdpMediaCrypto,
     private val direction: UdpDirection,
-) {
+) : MediaTransport {
     private val TAG = "UdpMediaTransport"
     private val socket: DatagramSocket
     private var remoteAddress: InetAddress? = null
@@ -37,6 +37,23 @@ class UdpMediaTransport internal constructor(
 
     /// Packet counter for this direction. Never reused or wrapped within a session.
     private var counter: Long = 0
+
+    /// Frame id counter for this direction.
+    private var frameIdCounter: Long = 0
+
+    override var bytesSent: Long = 0
+    override var framesSent: Long = 0
+
+    /// Milliseconds spent blocked on output write.
+    override var writeBlockMsTotal: Long = 0
+    /// Milliseconds spent blocked waiting for send queue.
+    override var queueWaitMsTotal: Long = 0
+
+    override var onStaleFrameDropped: (() -> Unit)? = null
+    override var onBitrateDown: ((Int) -> Unit)? = null
+    override var onBitrateUp: ((Int) -> Unit)? = null
+    override var onPong: ((ByteArray) -> Unit)? = null
+    override var onControl: ((Int, Int) -> Unit)? = null
 
     init {
         try {
@@ -90,6 +107,7 @@ class UdpMediaTransport internal constructor(
             try {
                 socket.send(packet)
                 sent++
+                bytesSent += encrypted.size
             } catch (e: Exception) {
                 Log.w(TAG, "UDP send failed: ${e.message}")
             }
@@ -98,7 +116,7 @@ class UdpMediaTransport internal constructor(
     }
 
     /// Send a ping with 8-byte timestamp payload.
-    fun sendPing(timestampUs: Long): Boolean {
+    override fun sendPing(timestampUs: Long): Boolean {
         if (remoteAddress == null) return false
         counter++
         val header = UdpMediaHeader(
@@ -126,7 +144,62 @@ class UdpMediaTransport internal constructor(
         }
     }
 
-    fun close() {
+    override fun close() {
         try { socket.close() } catch (_: Exception) {}
     }
+
+    /// No-op for UDP (connectionless). Returns true when the socket is bound.
+    override fun connect(): Boolean = socket.isBound
+
+    /// Send a list of H.264 NALs as one frame over UDP.
+    override fun sendNals(nals: List<ByteArray>, timestampUs: Long, keyframe: Boolean) {
+        if (nals.isEmpty() || remoteAddress == null) return
+        val validNals = nals.filter { it.isNotEmpty() }
+        if (validNals.isEmpty()) return
+        val lastIdx = validNals.size - 1
+        val fragments = validNals.mapIndexed { i, nal ->
+            var flags = 0
+            if (i == 0 && keyframe) flags = flags or UdpMediaHeader.FLAG_KEY
+            if (i == lastIdx) flags = flags or UdpMediaHeader.FLAG_LAST
+            H264Fragment(flags = flags, fragmentIndex = i, fragmentCount = validNals.size, payload = nal)
+        }
+        frameIdCounter++
+        val sent = sendFrame(frameId = frameIdCounter, captureTimeUs = timestampUs, fragments = fragments)
+        if (sent > 0) {
+            framesSent++
+        }
+    }
+
+    companion object {
+        /// Create a UDP transport from a 64-char hex media secret (from session_answer).
+        fun createFromSecret(secretHex: String, direction: UdpDirection): UdpMediaTransport {
+            require(secretHex.length == 64) { "media secret must be 64 hex chars" }
+            val secret = ByteArray(32)
+            for (i in 0 until 32) {
+                val idx = i * 2
+                secret[i] = ((Character.digit(secretHex[idx], 16) shl 4) or
+                    Character.digit(secretHex[idx + 1], 16)).toByte()
+            }
+            val crypto = UdpMediaCrypto.derive(secret, "phone-to-Mac")
+            return UdpMediaTransport(crypto, direction)
+        }
+    }
+}
+
+/// Common interface for media transports (TCP and UDP) so ShareSession can
+/// use either interchangeably.
+interface MediaTransport {
+    fun connect(): Boolean
+    fun close()
+    fun sendNals(nals: List<ByteArray>, timestampUs: Long, keyframe: Boolean)
+    fun sendPing(nowMs: Long): Boolean
+    var bytesSent: Long
+    var framesSent: Long
+    var writeBlockMsTotal: Long
+    var queueWaitMsTotal: Long
+    var onStaleFrameDropped: (() -> Unit)?
+    var onBitrateDown: ((Int) -> Unit)?
+    var onBitrateUp: ((Int) -> Unit)?
+    var onPong: ((ByteArray) -> Unit)?
+    var onControl: ((Int, Int) -> Unit)?
 }

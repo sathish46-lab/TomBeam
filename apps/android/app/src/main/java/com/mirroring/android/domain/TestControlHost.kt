@@ -15,6 +15,9 @@ object TestControlHost {
     /// Current transport mode preference: "auto", "wifi", or "usb".
     var mode: String = "auto"
 
+    /// Media transport inside Wi-Fi: "tcp", "udp", or "auto". Debug only.
+    var mediaTransport: String = "tcp"
+
     /// Whether sharing is currently enabled (preflight passed).
     var shareEnabled: Boolean = false
 

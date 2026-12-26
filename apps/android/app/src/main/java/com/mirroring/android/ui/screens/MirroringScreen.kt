@@ -49,16 +49,19 @@ import androidx.core.content.ContextCompat
 import com.mirroring.android.R
 import com.mirroring.android.domain.PairingViewModel
 import com.mirroring.android.screen.ShareService
+import com.mirroring.android.screen.session.ShareSession
 import com.mirroring.android.screen.session.ShareErrorKind
 import com.mirroring.android.screen.session.ShareErrorState
 import com.mirroring.android.screen.session.ShareSessionStatus
 import com.mirroring.android.ui.components.LoadingMessage
+import com.mirroring.android.ui.components.MirroringBottomBar
 import com.mirroring.android.ui.components.PrimaryButton
 import com.mirroring.android.ui.components.SecondaryButton
 import com.mirroring.android.ui.components.ScreenScaffold
 import com.mirroring.android.ui.components.StateMessage
 import com.mirroring.android.ui.components.StatusBadge
 import com.mirroring.android.ui.components.StatusTone
+import com.mirroring.android.ui.components.TopLevelTab
 import com.mirroring.android.ui.components.VideoSurface
 import com.mirroring.android.ui.state.DebugStats
 import com.mirroring.android.ui.state.MirroringErrorKind
@@ -75,6 +78,7 @@ fun MirroringScreen(
     state: MirroringUiState,
     onBack: () -> Unit,
     onGoHome: () -> Unit,
+    onOpenSettings: () -> Unit,
     onRetry: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
@@ -85,11 +89,28 @@ fun MirroringScreen(
 ) {
     val context = LocalContext.current
 
-    var isSharing by remember { mutableStateOf(false) }
+    var isSharing by remember { mutableStateOf(ShareSession.isSharing()) }
     var debugStats by remember { mutableStateOf(DebugStats()) }
     var lastStatsTime by remember { mutableStateOf(0L) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val shareError by ShareSessionStatus.error.collectAsState()
+
+    // Keep UI sharing state in sync with ShareSession when returning to this
+    // screen after the app was backgrounded or the process was recreated.
+    LaunchedEffect(Unit) {
+        while (true) {
+            val sharing = ShareSession.isSharing()
+            if (isSharing != sharing) {
+                isSharing = sharing
+                if (!sharing) {
+                    debugStats = DebugStats()
+                    lastStatsTime = 0
+                    nowMs = System.currentTimeMillis()
+                }
+            }
+            delay(500)
+        }
+    }
 
     LaunchedEffect(isSharing) {
         while (isSharing) {
@@ -205,6 +226,16 @@ fun MirroringScreen(
     ScreenScaffold(
         title = stringResource(R.string.mirroring_title),
         onBack = onBack,
+        bottomBar = {
+            MirroringBottomBar(
+                selected = TopLevelTab.Home,
+                onSelect = { tab ->
+                    if (tab == TopLevelTab.Settings) {
+                        onOpenSettings()
+                    }
+                },
+            )
+        },
     ) { padding ->
         val contentModifier = modifier
             .fillMaxSize()
@@ -216,7 +247,7 @@ fun MirroringScreen(
                     SharingContent(
                         peerName = sharingDevice.deviceName,
                         isSharing = isSharing,
-                        connectionLost = isSharing && nowMs - lastStatsTime > 3000,
+                        connectionLost = isSharing && lastStatsTime > 0 && nowMs - lastStatsTime > 3000,
                         onRetry = {
                             // Reconnect: restart sharing
                             stopSharing()
@@ -321,7 +352,7 @@ fun MirroringScreen(
                 MirroringMode.Sharing -> SharingContent(
                     peerName = state.peerName,
                     isSharing = isSharing,
-                    connectionLost = isSharing && nowMs - lastStatsTime > 3000,
+                    connectionLost = isSharing && lastStatsTime > 0 && nowMs - lastStatsTime > 3000,
                     onRetry = {
                         stopSharing()
                         startSharing()
@@ -525,6 +556,7 @@ private fun MirroringPreview(state: MirroringUiState, dark: Boolean = true) {
             state = state,
             onBack = {},
             onGoHome = {},
+            onOpenSettings = {},
             onRetry = {},
             onStop = {},
         )

@@ -38,6 +38,7 @@ import com.mirroring.android.domain.PairingViewModel
 import com.mirroring.android.network.NetworkMonitor
 import com.mirroring.android.screen.ShareService
 import com.mirroring.android.screen.session.ShareSession
+import com.mirroring.android.screen.session.ShareSessionStatus
 import com.mirroring.android.ui.screens.HomeScreen
 import com.mirroring.android.ui.screens.MirroringScreen
 import com.mirroring.android.ui.screens.PairScreen
@@ -223,12 +224,23 @@ fun MirroringApp() {
                             }
                         }
                     },
+                    onStopSharing = { device ->
+                        if (sharingDeviceId == device.id) {
+                            context.stopService(Intent(context, ShareService::class.java).apply {
+                                action = ShareService.ACTION_STOP
+                            })
+                            ShareSessionStatus.clear()
+                            sharingDeviceId = null
+                            autoStartSharing = false
+                        }
+                    },
                     onOpenMirroringStatus = {
                         autoStartSharing = false
                         navController.navigate("mirroring/${MirroringMode.Sharing.name}")
                     },
                     onOpenSettings = { navigateToTopLevel("settings") },
                     onRetry = {},
+                    activeSharingDeviceId = sharingDeviceId,
                 )
             }
             composable("pair") {
@@ -329,6 +341,7 @@ fun MirroringApp() {
                             launchSingleTop = true
                         }
                     },
+                    onOpenSettings = { navigateToTopLevel("settings") },
                     onRetry = {},
                     onStop = {},
                     sharingDevice = sharingDevice,

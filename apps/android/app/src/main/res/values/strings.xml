@@ -24,10 +24,12 @@
     <string name="home_error_body">Check that Wi-Fi is on and both devices are on the same network, then try again.</string>
     <string name="home_device_meta">Mac</string>
     <string name="home_device_action">Start sharing</string>
+    <string name="home_device_stop_action">Stop sharing</string>
     <string name="status_online">Online</string>
     <string name="status_connected">Connected</string>
     <string name="status_offline">Offline</string>
     <string name="status_paired">Paired</string>
+    <string name="status_sharing">Sharing</string>
 
     <!-- Pair (QR only) -->
     <string name="pair_title">Pair your Mac</string>

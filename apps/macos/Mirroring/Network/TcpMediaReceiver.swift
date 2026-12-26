@@ -33,7 +33,10 @@ final class TcpMediaReceiver {
 
     private var remoteSsrc: UInt32 = 0
     private var lastRttMs: Int = 0
+    private var lastPingTimestampMs: Int64 = 0
     private var frameSequence: UInt32 = 0
+
+    private var pingTimer: DispatchSourceTimer?
 
     var onAnswer: ((SessionAnswer) -> Void)?
     var onConnectionFailed: ((String, String) -> Void)?
@@ -321,6 +324,7 @@ final class TcpMediaReceiver {
         authorized = true
         cancelDeadline()
         connectionReady = true
+        startPingTimer()
         if let host = Self.remoteHost(of: connection) {
             onMediaPeer?(host)
         }
@@ -473,6 +477,40 @@ final class TcpMediaReceiver {
     }
 
     /// Reply to an Android ping with a 0x04 pong echoing the 8-byte timestamp.
+    private func startPingTimer() {
+        stopPingTimer()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
+            self?._sendPing()
+        }
+        pingTimer = timer
+        timer.resume()
+    }
+
+    private func stopPingTimer() {
+        pingTimer?.cancel()
+        pingTimer = nil
+    }
+
+    private func _sendPing() {
+        guard !stopped, !failed, connectionReady, let connection else { return }
+        let now = Self.nowMs()
+        lastPingTimestampMs = now
+        var payload = [UInt8](repeating: 0, count: 8)
+        for i in 0..<8 {
+            payload[i] = UInt8((now >> (56 - i * 8)) & 0xFF)
+        }
+        var frame = [UInt8](repeating: 0, count: 13) // type + 4-byte length + 8-byte payload
+        frame[0] = 0x03
+        frame[1] = 0x00
+        frame[2] = 0x00
+        frame[3] = 0x00
+        frame[4] = 0x08
+        for i in 0..<8 { frame[5 + i] = payload[i] }
+        connection.send(content: Data(frame), completion: .contentProcessed { _ in })
+    }
+
     private func _sendPong(payload: [UInt8]) {
         guard !stopped, !failed, connectionReady, let connection, payload.count >= 8 else { return }
         var frame = [UInt8](repeating: 0, count: 13) // type + 4-byte length + 8-byte payload
@@ -519,6 +557,7 @@ final class TcpMediaReceiver {
     private func _stop() {
         guard !stopped else { return }
         stopped = true
+        stopPingTimer()
         cancelDeadline()
         listener?.newConnectionHandler = nil
         listener?.cancel()
@@ -547,7 +586,7 @@ final class TcpMediaReceiver {
         return "\(host)"
     }
 
-    private static func generateToken(minLength: Int) -> String? {
+    internal static func generateToken(minLength: Int) -> String? {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             return nil

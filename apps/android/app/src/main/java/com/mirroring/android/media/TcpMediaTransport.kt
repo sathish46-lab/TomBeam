@@ -42,7 +42,7 @@ class TcpMediaTransport(
     private val token: String,
     private val connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
     private val sendBufferSize: Int = 128 * 1024,
-) {
+) : MediaTransport {
     companion object {
         const val TAG = "TcpMediaTransport"
         const val TYPE_VIDEO = 0x01
@@ -89,17 +89,15 @@ class TcpMediaTransport(
     @Volatile private var receiverThread: Thread? = null
     @Volatile private var senderThread: Thread? = null
     @Volatile private var lastDropSyncMs = 0L
-    @Volatile var bytesSent: Long = 0
-        private set
-    @Volatile var framesSent: Long = 0
-        private set
+    @Volatile override var bytesSent: Long = 0
+    @Volatile override var framesSent: Long = 0
 
     /// Milliseconds spent blocked waiting for the send queue (writer side).
     /// Updated on every sendNals enqueue and sendLoop dequeue.
-    @Volatile var queueWaitMsTotal: Long = 0
+    @Volatile override var queueWaitMsTotal: Long = 0
     /// Milliseconds spent blocked on output write (write() call).
     /// Updated on every flush in sendLoop.
-    @Volatile var writeBlockMsTotal: Long = 0
+    @Volatile override var writeBlockMsTotal: Long = 0
 
     /// True if the last enqueued frame was a keyframe (IDR).
     @Volatile private var lastFrameWasKeyframe = false
@@ -109,17 +107,17 @@ class TcpMediaTransport(
     @Volatile private var lastKeyframeRequestMs = 0L
 
     var onVideoNal: ((ByteArray) -> Unit)? = null
-    var onControl: ((Int /*maxEdge*/, Int /*bitrateMbps*/) -> Unit)? = null
-    var onPong: ((ByteArray) -> Unit)? = null
-    var onStaleFrameDropped: (() -> Unit)? = null
+    override var onControl: ((Int /*maxEdge*/, Int /*bitrateMbps*/) -> Unit)? = null
+    override var onPong: ((ByteArray) -> Unit)? = null
+    override var onStaleFrameDropped: (() -> Unit)? = null
     /// Invoked when the adaptive bitrate controller should lower the bitrate.
     /// Carries the suggested new bitrate in bps.
-    var onBitrateDown: ((Int) -> Unit)? = null
+    override var onBitrateDown: ((Int) -> Unit)? = null
     /// Invoked when the adaptive bitrate controller should raise the bitrate.
     /// Carries the suggested new bitrate in bps.
-    var onBitrateUp: ((Int) -> Unit)? = null
+    override var onBitrateUp: ((Int) -> Unit)? = null
 
-    fun connect(): Boolean {
+    override fun connect(): Boolean {
         close()
         if (pinnedFingerprintSha256.isBlank()) {
             Log.w(TAG, "Refusing media connection without a pinned Mac certificate")
@@ -297,7 +295,7 @@ class TcpMediaTransport(
     /// Non-blocking enqueue. The newest frame is kept; stale queued frames are
     /// dropped. After a drop, non-key frames are discarded until the next
     /// keyframe arrives, and a keyframe is requested immediately (rate-limited).
-    fun sendNals(nals: List<ByteArray>, timestampUs: Long = 0, keyframe: Boolean = false) {
+    override fun sendNals(nals: List<ByteArray>, timestampUs: Long, keyframe: Boolean) {
         if (nals.isEmpty() || !running || out == null) return
         val validNals = nals.filter { it.isNotEmpty() }
         if (validNals.isEmpty() || validNals.size > 0xFFFF) return
@@ -368,7 +366,7 @@ class TcpMediaTransport(
     }
 
     /// Send a 0x03 ping with an 8-byte big-endian wall-clock timestamp.
-    fun sendPing(nowMs: Long): Boolean {
+    override fun sendPing(nowMs: Long): Boolean {
         val output = out
         if (output == null || !running) return false
         return try {
@@ -423,7 +421,7 @@ class TcpMediaTransport(
         }
     }
 
-    fun close() {
+    override fun close() {
         running = false
         synchronized(queueLock) {
             frameQueue.clear()

@@ -25,3 +25,6 @@ classes_zxing.jar
 
 build/
 .build/
+
+# Auto-generated test reports & screenshots (not source)
+docs/archive/

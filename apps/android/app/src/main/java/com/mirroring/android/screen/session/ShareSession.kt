@@ -5,7 +5,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.mirroring.android.media.MediaCrypto
+import com.mirroring.android.media.MediaTransport
 import com.mirroring.android.media.TcpMediaTransport
+import com.mirroring.android.media.UdpMediaTransport
 import com.mirroring.android.media.allocateLocalMediaPort
 import com.mirroring.android.network.ConnectionFailed
 import com.mirroring.android.network.KeyframeRequest
@@ -105,6 +107,9 @@ class ShareSession private constructor(
     @Volatile private var state: SessionState = SessionState.IDLE
     private var mediaGeneration = 0
 
+    /// Media transport inside Wi-Fi: "tcp", "udp", or "auto". Read from TestControlHost at session start.
+    private var mediaTransportMode: String = "tcp"
+
     /// Current encoder bitrate in bps (starts at BITRATE_BPS, adapted at runtime).
     private var currentBitrateBps = BITRATE_BPS
     /// User-requested bitrate cap from session_offer video.bitrate_bps.
@@ -113,7 +118,7 @@ class ShareSession private constructor(
     private var lastAdjustmentMs = 0L
 
     private var encoder: H264ScreenEncoder? = null
-    private var transport: TcpMediaTransport? = null
+    private var mediaTransport: MediaTransport? = null
     private var tlsClient: PinnedTlsClient? = null
     private var sessionId: String? = null
 
@@ -152,6 +157,7 @@ class ShareSession private constructor(
                 }
                 wasSharingBeforeLoss = false
                 state = SessionState.CONNECTING
+                mediaTransportMode = com.mirroring.android.domain.TestControlHost.mediaTransport
                 val capture = H264ScreenEncoder(
                     context = context,
                     resultCode = resultCode,
@@ -162,7 +168,7 @@ class ShareSession private constructor(
                         try {
                             executor.execute {
                                 if (state == SessionState.LIVE) {
-                                    transport?.sendNals(nals, presentationTimeUs, keyframe)
+                                    mediaTransport?.sendNals(nals, presentationTimeUs, keyframe)
                                 }
                             }
                         } catch (_: Exception) {}
@@ -322,7 +328,11 @@ class ShareSession private constructor(
         ssrc: Long,
     ) {
         val (width, height) = H264ScreenEncoder.currentDisplaySize(context)
-        val transportType = if (UsbTunnelManager.isLoopback(host)) "usb" else "wifi"
+        val transportType = when {
+            mediaTransportMode == "udp" -> "udp"
+            UsbTunnelManager.isLoopback(host) -> "usb"
+            else -> "wifi"
+        }
         val payload = JSONObject()
             .put("type", "session_offer")
             .put("version", ProtocolParser.VERSION)
@@ -405,7 +415,7 @@ class ShareSession private constructor(
             Log.w(TAG, "Ignoring stale answer session=${answer.sessionId} current=$sessionId")
             return
         }
-        if (answer.transport != "wifi" && answer.transport != "usb") {
+        if (answer.transport != "wifi" && answer.transport != "usb" && answer.transport != "udp") {
             failNegotiation("Unsupported transport ${answer.transport}")
             return
         }
@@ -413,23 +423,33 @@ class ShareSession private constructor(
             failNegotiation("Unsupported video codec ${answer.video.codec}")
             return
         }
-        // Android is the TCP media client: connect to Mac's media port from the answer.
+        // Android is the media client: connect to Mac's media port from the answer.
         // For USB, connect over the adb reverse tunnel on 127.0.0.1.
+        // For UDP, send datagrams to Mac's UDP media port (no TCP connect).
         val generation = mediaGeneration
         val targetMediaHost = if (answer.transport == "usb") "127.0.0.1" else mediaHost
         if (targetMediaHost.isEmpty()) {
             failNegotiation("No media host available for ${answer.transport}")
             return
         }
-        Log.i(TAG, "MEDIA_STEP 3/8 media port and host chosen host=$targetMediaHost port=${answer.mediaPort}")
-        val newTransport = TcpMediaTransport(
-            host = targetMediaHost,
-            port = answer.mediaPort,
-            pinnedFingerprintSha256 = pinnedFingerprintSha256,
-            keyManagers = keyManagers,
-            sessionId = answer.sessionId,
-            token = answer.security.token,
-        )
+        Log.i(TAG, "MEDIA_STEP 3/8 media port and host chosen host=$targetMediaHost port=${answer.mediaPort} transport=${answer.transport}")
+        val newTransport: MediaTransport = when (answer.transport) {
+            "udp" -> {
+                val secretHex = answer.security.mediaSecretHex
+                    ?: run { failNegotiation("UDP answer missing media_secret_hex"); return@onAnswer }
+                UdpMediaTransport.createFromSecret(secretHex, com.mirroring.android.media.UdpDirection.PHONE_TO_MAC).apply {
+                    setRemote(host = targetMediaHost, port = answer.mediaPort)
+                }
+            }
+            else -> TcpMediaTransport(
+                host = targetMediaHost,
+                port = answer.mediaPort,
+                pinnedFingerprintSha256 = pinnedFingerprintSha256,
+                keyManagers = keyManagers,
+                sessionId = answer.sessionId,
+                token = answer.security.token,
+            )
+        }
         // Initialize adaptive bitrate from the offer's video.bitrate_bps (user cap).
         userCapBitrateBps = answer.video.bitrateBps.coerceAtLeast(1_000_000).coerceAtMost(20_000_000)
         currentBitrateBps = userCapBitrateBps
@@ -471,16 +491,20 @@ class ShareSession private constructor(
             }
         }
         newTransport.onControl = { maxEdge, bitrateMbps ->
-            // Control packets carry maxEdge/bitrateMbps from the Mac, but adaptive
-            // bitrate lives on the phone only: never call resize(), never send a
-            // new offer. Log for observability only.
-            Log.d(TAG, "Control maxEdge=$maxEdge bitrate=$bitrateMbps Mbps (phone-only adaptation)")
+            if (mediaGeneration == generation) {
+                executor.execute {
+                    if (mediaGeneration == generation) {
+                        Log.d(TAG, "Control maxEdge=$maxEdge bitrate=$bitrateMbps Mbps — resizing encoder")
+                        encoder?.resize(maxEdge, bitrateMbps * 1_000_000)
+                    }
+                }
+            }
         }
         if (!newTransport.connect()) {
             failNegotiation("Could not connect to Mac media port ${answer.mediaPort}")
             return
         }
-        transport = newTransport
+        mediaTransport = newTransport
         state = SessionState.LIVE
         wasSharingBeforeLoss = true
         reconnectAttempts = 0
@@ -584,8 +608,8 @@ class ShareSession private constructor(
 
     private fun closeNetwork() {
         mediaGeneration++
-        val oldTransport = transport
-        transport = null
+        val oldTransport = mediaTransport
+        mediaTransport = null
         try { oldTransport?.close() } catch (_: Exception) {}
         val oldClient = tlsClient
         tlsClient = null
@@ -677,14 +701,14 @@ class ShareSession private constructor(
         if (state == SessionState.CLOSING) return
         val nowMs = System.currentTimeMillis()
         if (state == SessionState.LIVE) {
-            val sent = transport?.sendPing(nowMs) ?: false
+            val sent = mediaTransport?.sendPing(nowMs) ?: false
             Log.d(TAG, "Ping check: sent=$sent now=$nowMs lastPong=$lastPongTimeMs diff=${nowMs - lastPongTimeMs} timeout=$LINK_TIMEOUT_MS state=$state")
             if (nowMs - lastPongTimeMs > LINK_TIMEOUT_MS) {
                 onLinkLost(mediaGeneration)
                 return
             }
         }
-        val media = transport
+        val media = mediaTransport
         val totalBytes = media?.bytesSent ?: 0L
         val totalFrames = media?.framesSent ?: 0L
         val timeDeltaMs = nowMs - lastStatsTimeMs
@@ -705,7 +729,7 @@ class ShareSession private constructor(
         // ---- Adaptive bitrate (phone only, MediaCodec setParameters) ----
         // Signals in priority order: write() block time, queue wait time, RTT.
         if (state == SessionState.LIVE) {
-            val media = transport
+            val media = mediaTransport
             if (media != null) {
                 val writeBlockMsTotal = media.writeBlockMsTotal
                 val queueWaitMsTotal = media.queueWaitMsTotal

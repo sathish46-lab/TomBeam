@@ -1,10 +1,11 @@
 import CoreMedia
 import CoreVideo
+import CryptoKit
 import Foundation
 import os
 
-/// Handles one incoming Android -> Mac raw-media session over TCP.
-/// Owns the TCP receiver, VideoToolbox decoder and frame delivery to the Metal sink.
+/// Handles one incoming Android -> Mac raw-media session over TCP or UDP.
+/// Owns the media receiver, VideoToolbox decoder and frame delivery to the Metal sink.
 final class MirroringSessionReceiver {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringSession")
 
@@ -13,11 +14,15 @@ final class MirroringSessionReceiver {
     private let statsLock = NSLock()
 
     private var media: TcpMediaReceiver?
+    private var udpTransport: UdpMediaTransport?
     private var decoder: H264VideoDecoder?
     private var videoSink: VideoSink?
     private var sessionId: String?
     private var peerFingerprint: String?
     private var remoteSsrc: UInt32 = 0
+
+    /// Pending UDP fragments awaiting reassembly: frameId -> [packetIndex: payload]
+    private var pendingUdpFrames: [UInt32: [Int: [UInt8]]] = [:]
 
     private var statsTimer: DispatchSourceTimer?
     private var totalBytes: Int64 = 0
@@ -78,8 +83,13 @@ final class MirroringSessionReceiver {
         sessionId = offer.sessionId
         self.peerFingerprint = peerFingerprint
         remoteSsrc = offer.security.ssrc
-        os_log("MirroringSessionReceiver: starting tcp session=%{public}@ remote=%{public}@",
-               log: Self.log, type: .info, offer.sessionId, remoteHost ?? "unknown")
+        os_log("MirroringSessionReceiver: starting session=%{public}@ transport=%{public}@ remote=%{public}@",
+               log: Self.log, type: .info, offer.sessionId, offer.transport, remoteHost ?? "unknown")
+
+        if offer.transport == "udp" {
+            _startUdp(offer: offer)
+            return
+        }
 
         let newMedia = TcpMediaReceiver(expectedPeerFingerprint: peerFingerprint)
         let newDecoder = H264VideoDecoder()
@@ -152,6 +162,91 @@ final class MirroringSessionReceiver {
 
         startStats()
         newMedia.start(offer: offer)
+    }
+
+    private func _startUdp(offer: SessionOffer) {
+        // Generate a fresh 32-byte media secret for this session (never reused).
+        let secretKey = SymmetricKey(size: .bits256)
+        let secretBytes = Array(secretKey.withUnsafeBytes { Array($0) })
+        let secretHex = secretBytes.map { String(format: "%02x", $0) }.joined()
+
+        do {
+            let crypto = try UdpMediaCrypto.derive(secret: secretBytes, info: "phone-to-Mac")
+            let newUdp = try UdpMediaTransport(crypto: crypto)
+            var decoder: H264VideoDecoder?
+            decoder = H264VideoDecoder()
+
+            decoder?.onDecodedFrame = { [weak self] sampleBuffer, size in
+                guard let self else { return }
+                self.statsLock.lock()
+                self.framesDecoded += 1
+                self.statsLock.unlock()
+                if let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.videoSink?.enqueue(imageBuffer)
+                    }
+                }
+                self.queue.async {
+                    self.onDecodedFrame?(size)
+                }
+            }
+            decoder?.onVideoSizeChanged = { [weak self] size in
+                DispatchQueue.main.async { [weak self] in
+                    self?.onDecodedFrame?(size)
+                }
+            }
+            decoder?.onDecodeError = { [weak self] in
+                self?.requestKeyframe(reason: "decode_error")
+            }
+
+            newUdp.onDatagram = { [weak self, weak decoder] headerBytes, payload in
+                guard let self, let decoder else { return }
+                do {
+                    let header = try UdpMediaHeader.decode(headerBytes)
+                    self.pendingUdpFrames[header.frameId, default: [:]][Int(header.packetIndex)] = payload
+                    // Last fragment received: reassemble and decode.
+                    if header.packetIndex == header.packetCount - 1 {
+                        guard let fragments = self.pendingUdpFrames.removeValue(forKey: header.frameId) else { return }
+                        let nals = (0..<Int(header.packetCount)).compactMap { fragments[$0] }
+                        guard !nals.isEmpty else { return }
+                        let frame = VideoFrame(
+                            timestamp: UInt32(truncatingIfNeeded: header.captureTimeUs),
+                            frameSequence: UInt32(truncatingIfNeeded: header.frameId),
+                            keyframe: (header.flags & UdpMediaHeader.flagKey) != 0,
+                            nals: nals
+                        )
+                        decoder.decode(frame)
+                    }
+                } catch {
+                    os_log("MirroringSessionReceiver: UDP datagram error: %{public}@",
+                           log: Self.log, type: .error, error.localizedDescription)
+                }
+            }
+
+            newUdp.startReceiving()
+            self.udpTransport = newUdp
+            self.decoder = decoder
+
+            // Single-use media token for the answer.
+            let token = TcpMediaReceiver.generateToken(minLength: 32) ?? ""
+            let answer = SessionAnswer(
+                version: SignalingParser.version,
+                deviceId: CertificateStore.deviceId,
+                sessionId: offer.sessionId,
+                transport: "udp",
+                mediaPort: Int(newUdp.udpPort),
+                video: offer.video,
+                audio: offer.audio,
+                security: SessionAnswerSecurity(token: token, mediaSecretHex: secretHex)
+            )
+            os_log("MirroringSessionReceiver: UDP answer created session=%{public}@ port=%{public}d",
+                   log: Self.log, type: .info, offer.sessionId, Int(newUdp.udpPort))
+            onAnswer?(answer)
+        } catch {
+            os_log("MirroringSessionReceiver: UDP setup failed: %{public}@",
+                   log: Self.log, type: .error, error.localizedDescription)
+            onConnectionFailed?(offer.sessionId, "media_failed", "UDP media setup failed: \(error.localizedDescription)")
+        }
     }
 
     private func requestKeyframe(reason: String) {
@@ -230,6 +325,8 @@ final class MirroringSessionReceiver {
         stopStats()
         media?.stopAndWait()
         media = nil
+        udpTransport?.stop()
+        udpTransport = nil
         decoder?.stop()
         decoder = nil
         DispatchQueue.main.async { [weak self] in

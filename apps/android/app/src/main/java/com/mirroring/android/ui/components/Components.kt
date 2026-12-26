@@ -286,6 +286,7 @@ fun DeviceCard(
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
     phase: String? = null,
+    isSharing: Boolean = false,
 ) {
     val palette = LocalPalette.current
     Surface(
@@ -316,10 +317,13 @@ fun DeviceCard(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            StatusBadge(label = statusLabel, tone = statusTone)
+            StatusBadge(
+                label = if (isSharing) stringResource(R.string.status_sharing) else statusLabel,
+                tone = if (isSharing) StatusTone.Success else statusTone,
+            )
             Spacer(Modifier.height(16.dp))
             SecondaryButton(
-                text = actionLabel,
+                text = if (isSharing) stringResource(R.string.home_device_stop_action) else actionLabel,
                 onClick = onAction,
                 modifier = Modifier.fillMaxWidth(),
                 phase = phase,

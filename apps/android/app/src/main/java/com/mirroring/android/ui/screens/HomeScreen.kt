@@ -39,15 +39,18 @@ import com.mirroring.android.ui.state.HomeUiState
 import com.mirroring.android.ui.theme.LocalPalette
 import com.mirroring.android.ui.theme.MirroringTheme
 import com.mirroring.android.ui.theme.Tokens
+import com.mirroring.android.screen.session.ShareSession
 
 @Composable
 fun HomeScreen(
     state: HomeUiState,
     onPair: () -> Unit,
     onStartSharing: (DeviceSummary) -> Unit,
+    onStopSharing: (DeviceSummary) -> Unit = {},
     onOpenMirroringStatus: () -> Unit,
     onOpenSettings: () -> Unit,
     onRetry: () -> Unit,
+    activeSharingDeviceId: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
@@ -125,6 +128,8 @@ fun HomeScreen(
                     is HomeUiState.Connected -> ConnectedDevices(
                         devices = state.devices,
                         onStartSharing = onStartSharing,
+                        onStopSharing = onStopSharing,
+                        activeSharingDeviceId = activeSharingDeviceId,
                     )
                 }
             }
@@ -136,6 +141,8 @@ fun HomeScreen(
 private fun ConnectedDevices(
     devices: List<DeviceSummary>,
     onStartSharing: (DeviceSummary) -> Unit,
+    onStopSharing: (DeviceSummary) -> Unit = {},
+    activeSharingDeviceId: String? = null,
 ) {
     val palette = LocalPalette.current
     if (devices.isEmpty()) {
@@ -157,6 +164,7 @@ private fun ConnectedDevices(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         devices.forEach { device ->
+            val isSharing = activeSharingDeviceId != null && activeSharingDeviceId == device.id && ShareSession.isSharing()
             val statusLabel = when (device.status) {
                 DeviceStatus.Online -> stringResource(R.string.status_online)
                 DeviceStatus.Connected -> stringResource(R.string.status_connected)
@@ -170,7 +178,15 @@ private fun ConnectedDevices(
                 statusLabel = statusLabel,
                 statusTone = tone,
                 actionLabel = stringResource(R.string.home_device_action),
-                onAction = { onStartSharing(device) },
+                onAction = {
+                    if (isSharing) {
+                        onStopSharing(device)
+                    } else {
+                        onStartSharing(device)
+                    }
+                },
+                isSharing = isSharing,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         Spacer(Modifier.height(8.dp))

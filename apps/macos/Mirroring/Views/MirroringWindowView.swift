@@ -297,6 +297,7 @@ private struct WindowAspectRatioLock: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             apply(force: true)
+            // Defer second apply so the window is fully initialized before setFrame.
             DispatchQueue.main.async { [weak self] in
                 self?.apply(force: true)
             }
@@ -406,7 +407,11 @@ struct WindowFramePersistence: NSViewRepresentable {
             guard observedWindow !== window else { return }
             tearDownObservers()
             observedWindow = window
-            restoreFrame(for: window)
+            // Defer frame restore so the window is fully initialized before setFrame.
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window else { return }
+                self.restoreFrame(for: window)
+            }
 
             let center = NotificationCenter.default
             let save: (Notification) -> Void = { [weak self, weak window] _ in
