@@ -91,4 +91,4 @@ USB always uses TCP.
 ## Order of work
 U0, then U1, then decide. U2 only after a written decision with the numbers.
 Each stage: plan, implement, compile after each file, all tests, ./build.sh, real-device
-test, update docs/testing.md and matrix.sh, commit, stop.
+test, update docs/testing/testing.md and matrix.sh, commit, stop.

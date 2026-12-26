@@ -164,4 +164,4 @@ Run: `./build.sh` runs Android `testReleaseUnitTest`. Do not change `build.sh`. 
 - Unit tests pass for protocol parsing and pairing logic.
 - Two-device manual test passes on the same Wi-Fi.
 - No fake devices, QR payloads, or paired records at runtime.
-- `docs/testing.md` updated with actual PASS/FAIL/NOT RUN results; nothing marked PASS unless run.
+- `docs/testing/testing.md` updated with actual PASS/FAIL/NOT RUN results; nothing marked PASS unless run.

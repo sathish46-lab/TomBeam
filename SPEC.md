@@ -31,4 +31,4 @@ AGENTS.md still applies. Where design details differ, this file wins.
 | 9 | Rotation | 4 | Picture keeps correct shape |
 | 10 | Wi-Fi drop | 4 | Reconnects or explains why |
 
-For each function: unit tests for logic, UI tests where they can run, and a numbered manual test in `docs/testing.md` with result PASS, FAIL or NOT RUN. Never mark PASS for something you did not run.
+For each function: unit tests for logic, UI tests where they can run, and a numbered manual test in `docs/testing/testing.md` with result PASS, FAIL or NOT RUN. Never mark PASS for something you did not run.
