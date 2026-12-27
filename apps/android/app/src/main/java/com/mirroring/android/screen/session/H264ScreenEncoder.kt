@@ -25,7 +25,7 @@ class H264ScreenEncoder(
     private val resultCode: Int,
     private val resultData: Intent,
     private var bitrateBps: Int = 10_000_000,
-    private var fps: Int = 30,
+    private var fps: Int = 60,
     private val onFrame: (List<ByteArray>, Long, Boolean) -> Unit,
     private val onError: (String) -> Unit,
     private val onStopped: () -> Unit,
@@ -41,6 +41,7 @@ class H264ScreenEncoder(
     private var projectionCallback: MediaProjection.Callback? = null
     @Volatile private var pendingEdge: Int = 0
     @Volatile private var pendingBitrateBps: Int = 0
+    @Volatile private var pendingFps: Int = 0
 
     data class EncoderStats(
         val configuredBitrateBps: Int,
@@ -151,10 +152,11 @@ class H264ScreenEncoder(
     /// Live surface swap: stop old codec, create a new codec with updated
     /// dimensions/bitrate, and resize/reattach the existing VirtualDisplay.
     /// MediaProjection stays alive and createVirtualDisplay is never called twice.
-    fun resize(targetEdge: Int, bitrateBps: Int) {
+    fun resize(targetEdge: Int, bitrateBps: Int, fps: Int = 0) {
         controlExecutor.execute {
             this.pendingEdge = targetEdge
             this.pendingBitrateBps = bitrateBps
+            if (fps > 0) this.pendingFps = fps
             if (!running) return@execute
             val current = session
             current?.running = false
@@ -178,22 +180,29 @@ class H264ScreenEncoder(
         pendingEdge = 0
         val br = if (pendingBitrateBps > 0) pendingBitrateBps else bitrateBps
         pendingBitrateBps = 0
+        val requestedFps = if (pendingFps > 0) pendingFps else fps
+        pendingFps = 0
+        val activeFps = resolveFps(requestedFps)
+        fps = activeFps
+        if (activeFps != requestedFps) Log.i(TAG, "Requested ${requestedFps}fps capped to ${activeFps}fps by display")
         val (width, height) = if (edge > 0) computeTargetSize(edge) else currentCaptureSize()
         val highRes = maxOf(width, height) > 1920
+        val level = when {
+            highRes -> MediaCodecInfo.CodecProfileLevel.AVCLevel51
+            activeFps > 30 -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+            else -> MediaCodecInfo.CodecProfileLevel.AVCLevel4
+        }
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, br)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 1 s IDR for low latency
+            setInteger(MediaFormat.KEY_FRAME_RATE, activeFps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5)
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             setInteger(
                 MediaFormat.KEY_PROFILE,
                 if (highRes) MediaCodecInfo.CodecProfileLevel.AVCProfileHigh else MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
             )
-            setInteger(
-                MediaFormat.KEY_LEVEL,
-                if (highRes) MediaCodecInfo.CodecProfileLevel.AVCLevel51 else MediaCodecInfo.CodecProfileLevel.AVCLevel4,
-            )
+            setInteger(MediaFormat.KEY_LEVEL, level)
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) // requested: no B-frames
             setInteger(MediaFormat.KEY_PRIORITY, 0)     // requested
         }
@@ -205,8 +214,8 @@ class H264ScreenEncoder(
             val fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, br)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_FRAME_RATE, activeFps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5)
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             }
             codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -249,7 +258,22 @@ class H264ScreenEncoder(
         session = newSession
         newSession.thread.start()
         requestKeyframe()
-        Log.i(TAG, "Encoder started ${width}x${height}@${fps} bitrate=$br edge=$edge")
+        Log.i(TAG, "Encoder started ${width}x${height}@${activeFps} bitrate=$br edge=$edge")
+    }
+
+    private fun resolveFps(requested: Int): Int {
+        val desired = requested.coerceIn(1, 144)
+        val rates = try {
+            val manager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            manager.getDisplay(Display.DEFAULT_DISPLAY)?.supportedModes
+                ?.map { kotlin.math.round(it.refreshRate).toInt() }
+                ?.filter { it > 0 }
+                ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val maxRate = rates.maxOrNull() ?: return desired
+        return desired.coerceAtMost(maxRate)
     }
 
     private fun encodeLoop(codec: MediaCodec, width: Int, height: Int) {

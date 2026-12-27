@@ -42,6 +42,9 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     /// Client-requested bitrate in Mbps, for the 0x02 control packet.
     @Published var preferredBitrateMbps: Int = 6
 
+    /// Client-requested frame rate, for the 0x02 control packet.
+    @Published var preferredFps: Int = 60
+
     /// Actual decoded video size (WxH) from frames, not packets. 0x0 when idle.
     var videoSize: CGSize = .zero
 
@@ -125,9 +128,9 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         receiver?.setVideoSink(sink)
     }
 
-    /// Send a 0x02 control packet (maxEdge, bitrateMbps) to the Android encoder.
-    func sendControl(maxEdge: Int, bitrateMbps: Int) {
-        receiver?.sendControl(maxEdge: maxEdge, bitrateMbps: bitrateMbps)
+    /// Send a 0x02 control packet (maxEdge, bitrateMbps, fps) to the Android encoder.
+    func sendControl(maxEdge: Int, bitrateMbps: Int, fps: Int? = nil) {
+        receiver?.sendControl(maxEdge: maxEdge, bitrateMbps: bitrateMbps, fps: fps ?? preferredFps)
     }
 
     /// Transition to receiving once the first frame is decoded and refresh size.
@@ -530,7 +533,7 @@ struct MirroringApp: App {
         .environmentObject(services.sessionHandler)
         .defaultSize(width: 900, height: 600)
         .defaultPosition(.center)
-        .windowStyle(.hiddenTitleBar)
+        .windowStyle(.titleBar)
         .windowResizability(.automatic)
 
         Settings {

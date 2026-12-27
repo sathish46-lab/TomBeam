@@ -29,14 +29,47 @@ class AdaptiveBitratePolicyTest {
     }
 
     @Test
-    fun wifiKeepsFiveMillisecondWriteBlockThreshold() {
+    fun wifiHealthySslWriteTimesAreNotCongestion() {
         val reasons = AdaptiveBitratePolicy.congestionReasons(
             transport = "wifi",
-            writeBlockMs = 6,
+            writeBlockMs = 8,
             queueWaitMs = 0,
             rttMs = 12,
         )
-        assertEquals(listOf("write_block_avg>5ms"), reasons)
+        assertTrue(reasons.isEmpty())
+    }
+
+    @Test
+    fun wifiDetectsWriteBlockCongestionAboveTwentyMilliseconds() {
+        val reasons = AdaptiveBitratePolicy.congestionReasons(
+            transport = "wifi",
+            writeBlockMs = 21,
+            queueWaitMs = 0,
+            rttMs = 12,
+        )
+        assertEquals(listOf("write_block_avg>20ms"), reasons)
+    }
+
+    @Test
+    fun wifiToleratesKeyframeRttSpikesBelowOneTwentyMilliseconds() {
+        val reasons = AdaptiveBitratePolicy.congestionReasons(
+            transport = "wifi",
+            writeBlockMs = 8,
+            queueWaitMs = 0,
+            rttMs = 100,
+        )
+        assertTrue(reasons.isEmpty())
+    }
+
+    @Test
+    fun wifiDetectsGenuineRttCongestionAboveOneTwentyMilliseconds() {
+        val reasons = AdaptiveBitratePolicy.congestionReasons(
+            transport = "wifi",
+            writeBlockMs = 8,
+            queueWaitMs = 0,
+            rttMs = 121,
+        )
+        assertEquals(listOf("rtt>120ms"), reasons)
     }
 
     @Test

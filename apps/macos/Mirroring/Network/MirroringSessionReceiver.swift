@@ -274,9 +274,9 @@ final class MirroringSessionReceiver {
         }
     }
 
-    /// Send a 0x02 control packet (maxEdge, bitrateMbps) to Android.
-    func sendControl(maxEdge: Int, bitrateMbps: Int) {
-        media?.sendControl(maxEdge: maxEdge, bitrateMbps: bitrateMbps)
+    /// Send a 0x02 control packet (maxEdge, bitrateMbps, fps) to Android.
+    func sendControl(maxEdge: Int, bitrateMbps: Int, fps: Int) {
+        media?.sendControl(maxEdge: maxEdge, bitrateMbps: bitrateMbps, fps: fps)
     }
 
     private func startStats() {

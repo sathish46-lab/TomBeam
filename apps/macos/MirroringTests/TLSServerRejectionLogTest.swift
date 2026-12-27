@@ -34,7 +34,7 @@ final class TLSServerRejectionLogTest: XCTestCase {
         defer { client.stop() }
         try client.connect()
 
-        try client.sendJSON(offerJSON(fps: 60))
+        try client.sendJSON(offerJSON(fps: 145))
         let responseText = try client.receiveText()
         let response = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(responseText.utf8)) as? [String: Any]

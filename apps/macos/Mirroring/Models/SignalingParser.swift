@@ -446,9 +446,9 @@ enum SignalingParser {
             level: try intInRange(video, "level", 30...62),
             width: try intInRange(video, "width", 16...1920),
             height: try intInRange(video, "height", 16...1920),
-            fps: try intInRange(video, "fps", 1...30),
+            fps: try intInRange(video, "fps", 1...144),
             bitrateBps: try intInRange(video, "bitrate_bps", 100_000...50_000_000),
-            keyframeIntervalMs: try intInRange(video, "keyframe_interval_ms", 100...5000)
+            keyframeIntervalMs: try intInRange(video, "keyframe_interval_ms", 0...5000)
         )
     }
 

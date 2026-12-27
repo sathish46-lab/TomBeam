@@ -7,7 +7,7 @@ import Security
 /// The listener requires mutual TLS with the paired phone certificate, accepts
 /// exactly one connection carrying the single-use session token, then closes
 /// the listener. Owns the framing parser (0x05 video frames, legacy 0x01 NALs)
-/// and control channel (0x02 maxEdge/bitrateMbps) back to Android.
+/// and control channel (0x02 maxEdge/bitrateMbps/fps) back to Android.
 final class TcpMediaReceiver {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "TcpMedia")
 
@@ -78,10 +78,10 @@ final class TcpMediaReceiver {
         queue.sync { _stop() }
     }
 
-    /// Send a 0x02 control packet (maxEdge, bitrateMbps) to Android.
-    func sendControl(maxEdge: Int, bitrateMbps: Int) {
+    /// Send a 0x02 control packet (maxEdge, bitrateMbps, fps) to Android.
+    func sendControl(maxEdge: Int, bitrateMbps: Int, fps: Int) {
         queue.async { [weak self] in
-            self?._sendControl(maxEdge: maxEdge, bitrateMbps: bitrateMbps)
+            self?._sendControl(maxEdge: maxEdge, bitrateMbps: bitrateMbps, fps: fps)
         }
     }
 
@@ -529,19 +529,23 @@ final class TcpMediaReceiver {
         return nalType == 5 // H.264 IDR
     }
 
-    private func _sendControl(maxEdge: Int, bitrateMbps: Int) {
+    private func _sendControl(maxEdge: Int, bitrateMbps: Int, fps: Int) {
         guard !stopped, !failed, connectionReady, let connection else { return }
-        var payload = [UInt8](repeating: 0, count: 4)
+        var payload = [UInt8](repeating: 0, count: 6)
         payload[0] = UInt8((maxEdge >> 8) & 0xFF)
         payload[1] = UInt8(maxEdge & 0xFF)
         payload[2] = UInt8((bitrateMbps >> 8) & 0xFF)
         payload[3] = UInt8(bitrateMbps & 0xFF)
-        var frame = [UInt8](repeating: 0, count: 5)
+        payload[4] = UInt8((fps >> 8) & 0xFF)
+        payload[5] = UInt8(fps & 0xFF)
+        var frame = [UInt8](repeating: 0, count: 7)
         frame[0] = 0x02
         frame[1] = payload[0]
         frame[2] = payload[1]
         frame[3] = payload[2]
         frame[4] = payload[3]
+        frame[5] = payload[4]
+        frame[6] = payload[5]
         connection.send(content: Data(frame), completion: .contentProcessed { _ in })
     }
 

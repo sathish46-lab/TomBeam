@@ -366,9 +366,9 @@ private fun parseVideoParams(obj: Json.Obj): VideoParams {
         level = requireIntInRange(obj, "level", 30, 62),
         width = requireIntInRange(obj, "width", 16, 1920),
         height = requireIntInRange(obj, "height", 16, 1920),
-        fps = requireIntInRange(obj, "fps", 1, 30),
+        fps = requireIntInRange(obj, "fps", 1, 144),
         bitrateBps = requireIntInRange(obj, "bitrate_bps", 100_000, 50_000_000),
-        keyframeIntervalMs = requireIntInRange(obj, "keyframe_interval_ms", 100, 5000),
+        keyframeIntervalMs = requireIntInRange(obj, "keyframe_interval_ms", 0, 5000),
     )
 }
 

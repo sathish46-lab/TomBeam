@@ -44,9 +44,9 @@ class ShareSession private constructor(
 
     companion object {
         const val TAG = "ShareSession"
-        private const val FPS = 30
+        private const val DEFAULT_FPS = 60
         private const val BITRATE_BPS = 6_000_000
-        private const val KEYFRAME_INTERVAL_MS = 1000 // 1 s IDR for low latency
+        private const val KEYFRAME_INTERVAL_MS = 5000 // infrequent IDR; keep latency low
         private const val LINK_TIMEOUT_MS = 3000L
         private var instance: ShareSession? = null
 
@@ -114,6 +114,7 @@ class ShareSession private constructor(
 
     /// Current encoder bitrate in bps (starts at BITRATE_BPS, adapted at runtime).
     private var currentBitrateBps = BITRATE_BPS
+    private var currentFps = DEFAULT_FPS
     /// User-requested bitrate cap from session_offer video.bitrate_bps.
     private var userCapBitrateBps = BITRATE_BPS
     /// Last time the bitrate was adjusted (ms), for the 5%/s raise limit.
@@ -167,7 +168,7 @@ class ShareSession private constructor(
                     resultCode = resultCode,
                     resultData = resultData,
                     bitrateBps = BITRATE_BPS,
-                    fps = FPS,
+                    fps = currentFps,
                     onFrame = { nals, presentationTimeUs, keyframe ->
                         try {
                             executor.execute {
@@ -348,10 +349,10 @@ class ShareSession private constructor(
             .put("video", JSONObject()
                 .put("codec", "h264")
                 .put("profile", "baseline")
-                .put("level", 40)
+                .put("level", if (currentFps > 30) 42 else 40)
                 .put("width", width)
                 .put("height", height)
-                .put("fps", FPS)
+                .put("fps", currentFps)
                 .put("bitrate_bps", BITRATE_BPS)
                 .put("keyframe_interval_ms", KEYFRAME_INTERVAL_MS)
             )
@@ -495,7 +496,7 @@ class ShareSession private constructor(
                 Log.d(TAG, "Pong received RTT=$lastRttMs ms now=$now")
             }
         }
-        newTransport.onControl = { maxEdge, bitrateMbps ->
+        newTransport.onControl = { maxEdge, bitrateMbps, fps ->
             if (mediaGeneration == generation) {
                 executor.execute {
                     if (mediaGeneration == generation) {
@@ -504,13 +505,15 @@ class ShareSession private constructor(
                         } else {
                             currentBitrateBps
                         }
+                        val requestedFps = if (fps > 0) fps.coerceIn(1, 144) else currentFps
                         if (bitrateMbps > 0) {
                             userCapBitrateBps = requestedBps
                             currentBitrateBps = requestedBps
                             lastAdjustmentMs = System.currentTimeMillis()
                         }
-                        Log.d(TAG, "Control maxEdge=$maxEdge bitrate=$bitrateMbps Mbps — resizing encoder (reason=mac_control, cap=$userCapBitrateBps)")
-                        encoder?.resize(maxEdge, requestedBps)
+                        currentFps = requestedFps
+                        Log.d(TAG, "Control maxEdge=$maxEdge bitrate=$bitrateMbps Mbps fps=$requestedFps — resizing encoder (reason=mac_control, cap=$userCapBitrateBps)")
+                        encoder?.resize(maxEdge, requestedBps, requestedFps)
                     }
                 }
             }

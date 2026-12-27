@@ -91,7 +91,7 @@
         "fps": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 30
+          "maximum": 144
         },
         "bitrate_bps": {
           "type": "integer",
@@ -101,9 +101,9 @@
         },
         "keyframe_interval_ms": {
           "type": "integer",
-          "minimum": 100,
+          "minimum": 0,
           "maximum": 5000,
-          "description": "Maximum IDR interval; the sender also emits an IDR on keyframe_request."
+          "description": "Maximum IDR interval; 0 disables periodic IDR and the sender emits an IDR on keyframe_request or after encoder restart."
         }
       }
     },

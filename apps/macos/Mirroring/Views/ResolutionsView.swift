@@ -13,7 +13,8 @@ struct ResolutionsView: View {
                         sessionHandler.preferredMaxEdge = value
                         sessionHandler.sendControl(
                             maxEdge: value,
-                            bitrateMbps: sessionHandler.preferredBitrateMbps
+                            bitrateMbps: sessionHandler.preferredBitrateMbps,
+                            fps: sessionHandler.preferredFps
                         )
                     }
                 )) {
@@ -39,7 +40,8 @@ struct ResolutionsView: View {
                         sessionHandler.preferredBitrateMbps = value
                         sessionHandler.sendControl(
                             maxEdge: sessionHandler.preferredMaxEdge,
-                            bitrateMbps: value
+                            bitrateMbps: value,
+                            fps: sessionHandler.preferredFps
                         )
                     }
                 )) {
@@ -51,6 +53,31 @@ struct ResolutionsView: View {
                 .pickerStyle(.segmented)
 
                 Text("Higher bitrates improve sharpness on fast motion over Wi-Fi.")
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
+            }
+
+            Section("Frame rate") {
+                Picker("FPS", selection: Binding(
+                    get: { sessionHandler.preferredFps },
+                    set: { value in
+                        sessionHandler.preferredFps = value
+                        sessionHandler.sendControl(
+                            maxEdge: sessionHandler.preferredMaxEdge,
+                            bitrateMbps: sessionHandler.preferredBitrateMbps,
+                            fps: value
+                        )
+                    }
+                )) {
+                    Text("30").tag(30)
+                    Text("60").tag(60)
+                    Text("90").tag(90)
+                    Text("120").tag(120)
+                    Text("144").tag(144)
+                }
+                .pickerStyle(.segmented)
+
+                Text("Applies live to Wi-Fi and USB and briefly restarts the phone encoder. The phone caps rates above its display refresh rate (120 Hz on this device).")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
             }

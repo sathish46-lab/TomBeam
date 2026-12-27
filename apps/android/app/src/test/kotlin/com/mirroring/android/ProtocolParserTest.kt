@@ -250,7 +250,7 @@ class ProtocolParserTest {
         assertFailsWith<Exception> { ProtocolParser.parseSessionOffer(missingSecurity) }
         val badKey = """{"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson,"security":{"key_hex":"abcd","salt_hex":"$saltHex","ssrc":1}}"""
         assertFailsWith<Exception> { ProtocolParser.parseSessionOffer(badKey) }
-        val badFps = videoJson.replace("\"fps\":30", "\"fps\":60")
+        val badFps = videoJson.replace("\"fps\":30", "\"fps\":145")
         val tooFast = """{"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$badFps,"audio":$audioJson,"security":{"key_hex":"$keyHex","salt_hex":"$saltHex","ssrc":1}}"""
         assertFailsWith<Exception> { ProtocolParser.parseSessionOffer(tooFast) }
     }

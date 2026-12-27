@@ -55,7 +55,7 @@ class UdpMediaTransport internal constructor(
     override var onBitrateDown: ((Int) -> Unit)? = null
     override var onBitrateUp: ((Int) -> Unit)? = null
     override var onPong: ((ByteArray) -> Unit)? = null
-    override var onControl: ((Int, Int) -> Unit)? = null
+    override var onControl: ((Int, Int, Int) -> Unit)? = null
 
     init {
         try {
@@ -205,5 +205,5 @@ interface MediaTransport {
     var onBitrateDown: ((Int) -> Unit)?
     var onBitrateUp: ((Int) -> Unit)?
     var onPong: ((ByteArray) -> Unit)?
-    var onControl: ((Int, Int) -> Unit)?
+    var onControl: ((Int, Int, Int) -> Unit)?
 }

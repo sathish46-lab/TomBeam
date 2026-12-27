@@ -29,11 +29,11 @@ import javax.net.ssl.KeyManager
 ///       [1-byte flags (bit0 keyframe)][2-byte nalCount]
 ///       repeated nalCount: [4-byte nalLen][NAL bytes]
 ///   0x01 video NAL   (Android -> Mac legacy): [0x01][4-byte length][NAL bytes]
-///   0x02 control     (Mac   -> Android): [0x02][2-byte maxEdge][2-byte bitrateMbps]
+///   0x02 control     (Mac   -> Android): [0x02][2-byte maxEdge][2-byte bitrateMbps][2-byte fps]
 ///
 /// Video frames are enqueued without blocking capture. A bounded queue keeps
 /// the newest frames and drops stale ones, requesting a sync frame after drops.
-/// SO_SNDBUF is tuned per instance to reduce kernel buffering on the Wi-Fi path.
+/// SO_SNDBUF is sized to fit high-bitrate frames and the Wi-Fi bandwidth-delay product.
 class TcpMediaTransport(
     private val host: String,
     private val port: Int,
@@ -42,7 +42,7 @@ class TcpMediaTransport(
     private val sessionId: String,
     private val token: String,
     private val connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
-    private val sendBufferSize: Int = 16 * 1024,
+    private val sendBufferSize: Int = 256 * 1024,
 ) : MediaTransport {
     companion object {
         const val TAG = "TcpMediaTransport"
@@ -112,7 +112,7 @@ class TcpMediaTransport(
     @Volatile private var lastKeyframeRequestMs = 0L
 
     var onVideoNal: ((ByteArray) -> Unit)? = null
-    override var onControl: ((Int /*maxEdge*/, Int /*bitrateMbps*/) -> Unit)? = null
+    override var onControl: ((Int /*maxEdge*/, Int /*bitrateMbps*/, Int /*fps*/) -> Unit)? = null
     override var onPong: ((ByteArray) -> Unit)? = null
     override var onStaleFrameDropped: (() -> Unit)? = null
     /// Invoked when the adaptive bitrate controller should lower the bitrate.
@@ -281,12 +281,13 @@ class TcpMediaTransport(
                     }
                 }
                 TYPE_CONTROL -> {
-                    val ctrl = ByteArray(4)
+                    val ctrl = ByteArray(6)
                     input.readFully(ctrl)
                     val maxEdge = ((ctrl[0].toInt() and 0xFF) shl 8) or (ctrl[1].toInt() and 0xFF)
                     val bitrateMbps = ((ctrl[2].toInt() and 0xFF) shl 8) or (ctrl[3].toInt() and 0xFF)
-                    Log.d(TAG, "Control maxEdge=$maxEdge bitrate=$bitrateMbps Mbps")
-                    onControl?.invoke(maxEdge, bitrateMbps)
+                    val fps = ((ctrl[4].toInt() and 0xFF) shl 8) or (ctrl[5].toInt() and 0xFF)
+                    Log.d(TAG, "Control maxEdge=$maxEdge bitrate=$bitrateMbps Mbps fps=$fps")
+                    onControl?.invoke(maxEdge, bitrateMbps, fps)
                 }
                 else -> {
                     Log.w(TAG, "Unknown frame type $type")
@@ -357,7 +358,7 @@ class TcpMediaTransport(
         }
     }
 
-    fun sendControl(maxEdge: Int, bitrateMbps: Int) {
+    fun sendControl(maxEdge: Int, bitrateMbps: Int, fps: Int) {
         val output = out
         if (output == null || !running) return
         try {
@@ -365,6 +366,7 @@ class TcpMediaTransport(
                 output.writeByte(TYPE_CONTROL)
                 output.writeShort(maxEdge)
                 output.writeShort(bitrateMbps)
+                output.writeShort(fps)
                 output.flush()
             }
         } catch (e: Exception) {

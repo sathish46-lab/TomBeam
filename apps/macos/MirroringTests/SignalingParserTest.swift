@@ -205,7 +205,7 @@ final class SignalingParserTest: XCTestCase {
         {"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":\(videoJSON),"audio":\(audioJSON),"security":{"ssrc":0}}
         """
         XCTAssertThrowsError(try SignalingParser.parse(badKey))
-        let tooFast = videoJSON.replacingOccurrences(of: "\"fps\":30", with: "\"fps\":60")
+        let tooFast = videoJSON.replacingOccurrences(of: "\"fps\":30", with: "\"fps\":145")
         let badVideo = """
         {"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"\(sessionId)","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":\(tooFast),"audio":\(audioJSON),"security":\(securityJSON)}
         """
