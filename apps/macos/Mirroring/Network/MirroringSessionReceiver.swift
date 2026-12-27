@@ -32,6 +32,7 @@ final class MirroringSessionReceiver {
     private var lastFrames: Int64 = 0
     private var lastStatsTimeMs: Int64 = 0
     private var lastRttMs: Int = 0
+    private var lastKeyframeReceivedMs: Int64 = 0
 
     private var stopped = false
     private var lastKeyframeRequestMs: Int64 = 0
@@ -131,6 +132,9 @@ final class MirroringSessionReceiver {
             guard let self else { return }
             self.statsLock.lock()
             self.framesReceived += 1
+            if frame.keyframe {
+                self.lastKeyframeReceivedMs = Self.nowMs()
+            }
             self.statsLock.unlock()
             self.decoder?.decode(frame)
         }
@@ -215,6 +219,11 @@ final class MirroringSessionReceiver {
                             keyframe: (header.flags & UdpMediaHeader.flagKey) != 0,
                             nals: nals
                         )
+                        if frame.keyframe {
+                            self.statsLock.lock()
+                            self.lastKeyframeReceivedMs = Self.nowMs()
+                            self.statsLock.unlock()
+                        }
                         decoder.decode(frame)
                     }
                 } catch {
@@ -279,6 +288,7 @@ final class MirroringSessionReceiver {
         lastFrames = 0
         lastStatsTimeMs = Self.nowMs()
         lastRttMs = 0
+        lastKeyframeReceivedMs = 0
         statsLock.unlock()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
@@ -304,6 +314,7 @@ final class MirroringSessionReceiver {
         let previousFrames = lastFrames
         let previousTime = lastStatsTimeMs
         let rtt = lastRttMs
+        let keyframeReceivedMs = lastKeyframeReceivedMs
         lastBytes = bytes
         lastFrames = frames
         lastStatsTimeMs = now
@@ -316,6 +327,18 @@ final class MirroringSessionReceiver {
         let fps = Int((Double(framesDelta) / elapsedSeconds).rounded())
         let framesPerSecond = Int(framesDelta)
         let bitrateMbps = Double(bytesDelta) * 8.0 / 1_000_000.0 / elapsedSeconds
+        let decoderMetrics = decoder?.consumeMetrics()
+            ?? H264VideoDecoder.Metrics(decodeErrors: 0, skipToKeyframe: 0, lastSkipReason: "none")
+        let keyframeAgeMs: Int64 = keyframeReceivedMs > 0 ? max(0, now - keyframeReceivedMs) : -1
+        let sessionShort = sessionId.map { String($0.prefix(8)) } ?? "none"
+        os_log("DECODESTATS session=%{public}@ frames_decoded=%{public}d decode_errors=%{public}d skip_to_keyframe=%{public}d keyframe_age_ms=%{public}lld last_skip_reason=%{public}@",
+               log: Self.log, type: .info,
+               sessionShort,
+               framesPerSecond,
+               decoderMetrics.decodeErrors,
+               decoderMetrics.skipToKeyframe,
+               keyframeAgeMs,
+               decoderMetrics.lastSkipReason)
         onStats?(fps, bitrateMbps, rtt, framesPerSecond)
     }
 
@@ -336,6 +359,7 @@ final class MirroringSessionReceiver {
         peerFingerprint = nil
         framesReceived = 0
         framesDecoded = 0
+        lastKeyframeReceivedMs = 0
         onAnswer = nil
         onKeyframeRequest = nil
         onStats = nil

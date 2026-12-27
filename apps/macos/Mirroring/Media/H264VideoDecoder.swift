@@ -35,6 +35,17 @@ final class H264VideoDecoder {
     private var lastDisplayedSize: CGSize = .zero
     private var sessionNeedsRebuild = false
 
+    struct Metrics {
+        let decodeErrors: Int
+        let skipToKeyframe: Int
+        let lastSkipReason: String
+    }
+
+    private let metricsLock = NSLock()
+    private var decodeErrorCount = 0
+    private var skipToKeyframeCount = 0
+    private var lastSkipReason = "none"
+
     var onDecodedFrame: ((CMSampleBuffer, CGSize) -> Void)?
     var onVideoSizeChanged: ((CGSize) -> Void)?   // new: MTKView resizes aspect ratio
     var onDecodeError: (() -> Void)?
@@ -85,12 +96,12 @@ final class H264VideoDecoder {
         }
         if frame.keyframe || formatDescription == nil {
             guard let sps, let pps else {
-                requestKeyframe()
+                skipFrameAndRequestKeyframe(reason: "missing_sps_pps")
                 return
             }
             if formatDescription == nil || sessionNeedsRebuild || !hasCurrentParameterSets(sps: sps, pps: pps) {
                 if !rebuildSession(sps: sps, pps: pps) {
-                    requestKeyframe()
+                    skipFrameAndRequestKeyframe(reason: "rebuild_failed")
                     return
                 }
                 sessionNeedsRebuild = false
@@ -98,11 +109,11 @@ final class H264VideoDecoder {
         } else if sessionNeedsRebuild {
             // Parameter sets changed (e.g. live resize/rotation); wait for the next IDR
             // instead of feeding new-resolution P-frames into the old decoder session.
-            requestKeyframe()
+            skipFrameAndRequestKeyframe(reason: "param_change")
             return
         }
         guard let session, let formatDescription else {
-            requestKeyframe()
+            skipFrameAndRequestKeyframe(reason: "no_session")
             return
         }
         let decodeNals = frame.nals.filter { nal in
@@ -116,7 +127,7 @@ final class H264VideoDecoder {
             formatDescription: formatDescription,
             frame: frame
         ) else {
-            requestKeyframe()
+            skipFrameAndRequestKeyframe(reason: "sample_buffer_failed")
             return
         }
         let status = VTDecompressionSessionDecodeFrame(
@@ -127,6 +138,7 @@ final class H264VideoDecoder {
             infoFlagsOut: nil
         )
         if status != noErr {
+            recordDecodeError()
             os_log("H264Decoder: decode error %{public}d", log: Self.log, type: .error, status)
             if status == kVTVideoDecoderMalfunctionErr || status == kVTVideoDecoderBadDataErr {
                 teardownSession()
@@ -288,11 +300,14 @@ final class H264VideoDecoder {
     func handleDecoded(status: OSStatus, imageBuffer: CVImageBuffer?, presentationTime: CMTime) {
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
-            guard status == noErr, let imageBuffer else {
-                if status != noErr {
-                    os_log("H264Decoder: output status %{public}d", log: Self.log, type: .error, status)
-                }
+            guard status == noErr else {
+                self.recordDecodeError()
+                os_log("H264Decoder: output status %{public}d", log: Self.log, type: .error, status)
                 self.requestKeyframe()
+                return
+            }
+            guard let imageBuffer else {
+                self.skipFrameAndRequestKeyframe(reason: "no_image_buffer")
                 return
             }
             let width = CVPixelBufferGetWidth(imageBuffer)
@@ -323,6 +338,34 @@ final class H264VideoDecoder {
             let size = CGSize(width: width, height: height)
             self.onDecodedFrame?(displayBuffer, size)
         }
+    }
+
+    func consumeMetrics() -> Metrics {
+        metricsLock.lock()
+        defer { metricsLock.unlock() }
+        let metrics = Metrics(
+            decodeErrors: decodeErrorCount,
+            skipToKeyframe: skipToKeyframeCount,
+            lastSkipReason: lastSkipReason
+        )
+        decodeErrorCount = 0
+        skipToKeyframeCount = 0
+        lastSkipReason = "none"
+        return metrics
+    }
+
+    private func recordDecodeError() {
+        metricsLock.lock()
+        decodeErrorCount += 1
+        metricsLock.unlock()
+    }
+
+    private func skipFrameAndRequestKeyframe(reason: String) {
+        metricsLock.lock()
+        skipToKeyframeCount += 1
+        lastSkipReason = reason
+        metricsLock.unlock()
+        requestKeyframe()
     }
 
     private func requestKeyframe() {

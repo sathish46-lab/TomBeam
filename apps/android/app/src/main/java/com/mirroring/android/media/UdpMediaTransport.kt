@@ -48,6 +48,8 @@ class UdpMediaTransport internal constructor(
     override var writeBlockMsTotal: Long = 0
     /// Milliseconds spent blocked waiting for send queue.
     override var queueWaitMsTotal: Long = 0
+    override val framesDropped: Long = 0
+    override val framesDiscarded: Long = 0
 
     override var onStaleFrameDropped: (() -> Unit)? = null
     override var onBitrateDown: ((Int) -> Unit)? = null
@@ -197,6 +199,8 @@ interface MediaTransport {
     var framesSent: Long
     var writeBlockMsTotal: Long
     var queueWaitMsTotal: Long
+    val framesDropped: Long get() = 0
+    val framesDiscarded: Long get() = 0
     var onStaleFrameDropped: (() -> Unit)?
     var onBitrateDown: ((Int) -> Unit)?
     var onBitrateUp: ((Int) -> Unit)?

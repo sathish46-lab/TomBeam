@@ -110,6 +110,8 @@ class ShareSession private constructor(
     /// Media transport inside Wi-Fi: "tcp", "udp", or "auto". Read from TestControlHost at session start.
     private var mediaTransportMode: String = "tcp"
 
+    @Volatile private var activeTransport: String = "wifi"
+
     /// Current encoder bitrate in bps (starts at BITRATE_BPS, adapted at runtime).
     private var currentBitrateBps = BITRATE_BPS
     /// User-requested bitrate cap from session_offer video.bitrate_bps.
@@ -135,6 +137,8 @@ class ShareSession private constructor(
     private var statsFuture: java.util.concurrent.ScheduledFuture<*>? = null
     private var lastBytesSent: Long = 0
     private var lastFramesSent: Long = 0
+    private var lastFramesDropped: Long = 0
+    private var lastFramesDiscarded: Long = 0
     private var lastStatsTimeMs: Long = 0
 
     private var onStopped: (() -> Unit)? = null
@@ -450,6 +454,7 @@ class ShareSession private constructor(
                 token = answer.security.token,
             )
         }
+        activeTransport = answer.transport
         // Initialize adaptive bitrate from the offer's video.bitrate_bps (user cap).
         userCapBitrateBps = answer.video.bitrateBps.coerceAtLeast(1_000_000).coerceAtMost(20_000_000)
         currentBitrateBps = userCapBitrateBps
@@ -494,8 +499,18 @@ class ShareSession private constructor(
             if (mediaGeneration == generation) {
                 executor.execute {
                     if (mediaGeneration == generation) {
-                        Log.d(TAG, "Control maxEdge=$maxEdge bitrate=$bitrateMbps Mbps — resizing encoder")
-                        encoder?.resize(maxEdge, bitrateMbps * 1_000_000)
+                        val requestedBps = if (bitrateMbps > 0) {
+                            (bitrateMbps * 1_000_000).coerceAtLeast(1_000_000).coerceAtMost(20_000_000)
+                        } else {
+                            currentBitrateBps
+                        }
+                        if (bitrateMbps > 0) {
+                            userCapBitrateBps = requestedBps
+                            currentBitrateBps = requestedBps
+                            lastAdjustmentMs = System.currentTimeMillis()
+                        }
+                        Log.d(TAG, "Control maxEdge=$maxEdge bitrate=$bitrateMbps Mbps — resizing encoder (reason=mac_control, cap=$userCapBitrateBps)")
+                        encoder?.resize(maxEdge, requestedBps)
                     }
                 }
             }
@@ -505,6 +520,8 @@ class ShareSession private constructor(
             return
         }
         mediaTransport = newTransport
+        lastFramesDropped = 0
+        lastFramesDiscarded = 0
         state = SessionState.LIVE
         wasSharingBeforeLoss = true
         reconnectAttempts = 0
@@ -544,7 +561,7 @@ class ShareSession private constructor(
         if (newBps < currentBitrateBps) {
             currentBitrateBps = newBps
             lastAdjustmentMs = now
-            Log.i(TAG, "Bitrate down: $currentBitrateBps bps (suggested=$suggestedBps)")
+            Log.i(TAG, "Bitrate down: $currentBitrateBps bps (suggested=$suggestedBps reason=transport_callback)")
             encoder?.setBitrate(currentBitrateBps)
         }
     }
@@ -558,7 +575,7 @@ class ShareSession private constructor(
         if (newBps > currentBitrateBps) {
             currentBitrateBps = newBps
             lastAdjustmentMs = now
-            Log.i(TAG, "Bitrate up: $currentBitrateBps bps (suggested=$suggestedBps)")
+            Log.i(TAG, "Bitrate up: $currentBitrateBps bps (suggested=$suggestedBps reason=transport_callback)")
             encoder?.setBitrate(currentBitrateBps)
         }
     }
@@ -712,15 +729,15 @@ class ShareSession private constructor(
         val totalBytes = media?.bytesSent ?: 0L
         val totalFrames = media?.framesSent ?: 0L
         val timeDeltaMs = nowMs - lastStatsTimeMs
+        val intervalSeconds = if (lastStatsTimeMs > 0 && timeDeltaMs > 0) timeDeltaMs / 1000.0 else 0.0
         var bitrateMbps = 0.0
         var fps = 0.0
         var framesDelta = 0L
-        if (lastStatsTimeMs > 0 && timeDeltaMs > 0) {
-            val seconds = timeDeltaMs / 1000.0
+        if (intervalSeconds > 0) {
             val bytesDelta = totalBytes - lastBytesSent
             framesDelta = totalFrames - lastFramesSent
-            if (bytesDelta > 0) bitrateMbps = (bytesDelta * 8.0 / 1_000_000.0) / seconds
-            if (framesDelta > 0) fps = framesDelta / seconds
+            if (bytesDelta > 0) bitrateMbps = (bytesDelta * 8.0 / 1_000_000.0) / intervalSeconds
+            if (framesDelta > 0) fps = framesDelta / intervalSeconds
         }
         lastBytesSent = totalBytes
         lastFramesSent = totalFrames
@@ -741,7 +758,13 @@ class ShareSession private constructor(
                 val queueWaitMs = queueWaitMsTotal / sampleCount
                 val rttMs = lastRttMs
 
-                val congested = writeBlockMs > 5 || queueWaitMs > 10 || rttMs > 50
+                val reasons = AdaptiveBitratePolicy.congestionReasons(
+                    transport = activeTransport,
+                    writeBlockMs = writeBlockMs,
+                    queueWaitMs = queueWaitMs,
+                    rttMs = rttMs,
+                )
+                val congested = reasons.isNotEmpty()
                 if (congested) {
                     // Drop fast: 20% (within 15-25% range).
                     val newBps = (currentBitrateBps * 0.80).toInt()
@@ -750,6 +773,7 @@ class ShareSession private constructor(
                         currentBitrateBps = newBps
                         lastAdjustmentMs = nowMs
                         Log.i(TAG, "Adaptive bitrate down: $currentBitrateBps bps " +
+                            "reason=${reasons.joinToString("+")} " +
                             "(avgWriteBlock=$writeBlockMs ms, avgQueueWait=$queueWaitMs ms, RTT=$rttMs ms)")
                         encoder?.setBitrate(currentBitrateBps)
                     }
@@ -762,12 +786,36 @@ class ShareSession private constructor(
                             currentBitrateBps = newBps
                             lastAdjustmentMs = nowMs
                             Log.i(TAG, "Adaptive bitrate up: $currentBitrateBps bps " +
+                                "reason=clean_link " +
                                 "(avgWriteBlock=$writeBlockMs ms, avgQueueWait=$queueWaitMs ms, RTT=$rttMs ms)")
                             encoder?.setBitrate(currentBitrateBps)
                         }
                     }
                 }
             }
+        }
+
+        val encoderStats = encoder?.consumeStats()
+        if (state == SessionState.LIVE) {
+            val mediaNow = mediaTransport
+            val droppedTotal = mediaNow?.framesDropped ?: 0L
+            val discardedTotal = mediaNow?.framesDiscarded ?: 0L
+            val droppedDelta = maxOf(0L, droppedTotal - lastFramesDropped)
+            val discardedDelta = maxOf(0L, discardedTotal - lastFramesDiscarded)
+            lastFramesDropped = droppedTotal
+            lastFramesDiscarded = discardedTotal
+            val producedBps = if (encoderStats != null && intervalSeconds > 0) {
+                (encoderStats.producedBytes * 8.0 / intervalSeconds).toLong()
+            } else 0L
+            Log.i(TAG, "MEDIASTATS session=${sessionId?.take(8) ?: "none"} " +
+                "cfg_bps=${encoderStats?.configuredBitrateBps ?: 0} " +
+                "real_bps=$producedBps " +
+                "frames_out=${encoderStats?.framesOut ?: 0} " +
+                "max_frame=${encoderStats?.maxFrameBytes ?: 0} " +
+                "keyframes=${encoderStats?.keyframes ?: 0} " +
+                "dropped=${droppedDelta + discardedDelta} " +
+                "queue_drops=$droppedDelta discard_skips=$discardedDelta " +
+                "keyframe_requests=${encoderStats?.keyframeRequests ?: 0}")
         }
 
         val stats = DebugStats(

@@ -42,15 +42,32 @@ class H264ScreenEncoder(
     @Volatile private var pendingEdge: Int = 0
     @Volatile private var pendingBitrateBps: Int = 0
 
+    data class EncoderStats(
+        val configuredBitrateBps: Int,
+        val producedBytes: Long,
+        val framesOut: Int,
+        val maxFrameBytes: Int,
+        val keyframes: Int,
+        val keyframeRequests: Long,
+    )
+
     private class CodecSession(
         val codec: MediaCodec,
         val thread: Thread,
         val width: Int,
         val height: Int,
+        initialBitrateBps: Int,
     ) {
         @Volatile var running = true
         @Volatile var sps: ByteArray? = null
         @Volatile var pps: ByteArray? = null
+        @Volatile var configuredBitrateBps: Int = initialBitrateBps
+        val statsLock = Any()
+        var producedBytes: Long = 0
+        var framesOut: Int = 0
+        var maxFrameBytes: Int = 0
+        var keyframes: Int = 0
+        var keyframeRequests: Long = 0
     }
 
     fun currentCaptureSize(maxCap: Int = 2560): Pair<Int, Int> {
@@ -228,7 +245,7 @@ class H264ScreenEncoder(
             inputSurface.release()
             virtualDisplay = created
         }
-        val newSession = CodecSession(codec, Thread({ encodeLoop(codec, width, height) }, "ScreenEncoder"), width, height)
+        val newSession = CodecSession(codec, Thread({ encodeLoop(codec, width, height) }, "ScreenEncoder"), width, height, br)
         session = newSession
         newSession.thread.start()
         requestKeyframe()
@@ -288,7 +305,18 @@ class H264ScreenEncoder(
                                     if (nals.none { H264Nal.nalType(it) == 8 }) (pps ?: current?.pps)?.let { outNals.add(it) }
                                 }
                                 outNals.addAll(nals)
-                                if (outNals.isNotEmpty()) onFrame(outNals, bufferInfo.presentationTimeUs, keyframe)
+                                if (outNals.isNotEmpty()) {
+                                    val frameBytes = data.size.toLong()
+                                    current?.let { active ->
+                                        synchronized(active.statsLock) {
+                                            active.producedBytes += frameBytes
+                                            active.framesOut++
+                                            if (data.size > active.maxFrameBytes) active.maxFrameBytes = data.size
+                                            if (keyframe) active.keyframes++
+                                        }
+                                    }
+                                    onFrame(outNals, bufferInfo.presentationTimeUs, keyframe)
+                                }
                             }
                         }
                         codec.releaseOutputBuffer(index, false)
@@ -346,7 +374,9 @@ class H264ScreenEncoder(
     }
 
     fun requestKeyframe() {
-        val codec = session?.codec ?: return
+        val active = session ?: return
+        val codec = active.codec
+        synchronized(active.statsLock) { active.keyframeRequests++ }
         try {
             val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
             codec.setParameters(params)
@@ -358,12 +388,33 @@ class H264ScreenEncoder(
     /// Update the encoder bitrate at runtime via MediaCodec setParameters.
     /// Never resizes, never sends a new offer — only changes the bitrate knob.
     fun setBitrate(bitrateBps: Int) {
-        val codec = session?.codec ?: return
+        val active = session ?: return
         try {
             val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps) }
-            codec.setParameters(params)
+            active.codec.setParameters(params)
+            active.configuredBitrateBps = bitrateBps
         } catch (e: Exception) {
             Log.w(TAG, "Set bitrate failed: ${e.message}")
+        }
+    }
+
+    fun consumeStats(): EncoderStats? {
+        val active = session ?: return null
+        synchronized(active.statsLock) {
+            val stats = EncoderStats(
+                configuredBitrateBps = active.configuredBitrateBps,
+                producedBytes = active.producedBytes,
+                framesOut = active.framesOut,
+                maxFrameBytes = active.maxFrameBytes,
+                keyframes = active.keyframes,
+                keyframeRequests = active.keyframeRequests,
+            )
+            active.producedBytes = 0
+            active.framesOut = 0
+            active.maxFrameBytes = 0
+            active.keyframes = 0
+            active.keyframeRequests = 0
+            return stats
         }
     }
 

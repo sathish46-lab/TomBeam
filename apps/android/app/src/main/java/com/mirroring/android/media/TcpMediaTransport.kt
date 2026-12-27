@@ -12,6 +12,7 @@ import java.io.InputStream
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.KeyManager
 
 /// Multiplexed binary media/control socket over mutual TLS on TCP.
@@ -91,6 +92,10 @@ class TcpMediaTransport(
     @Volatile private var lastDropSyncMs = 0L
     @Volatile override var bytesSent: Long = 0
     @Volatile override var framesSent: Long = 0
+    private val droppedFrameCount = AtomicLong()
+    private val discardedFrameCount = AtomicLong()
+    override val framesDropped: Long get() = droppedFrameCount.get()
+    override val framesDiscarded: Long get() = discardedFrameCount.get()
 
     /// Milliseconds spent blocked waiting for the send queue (writer side).
     /// Updated on every sendNals enqueue and sendLoop dequeue.
@@ -212,6 +217,7 @@ class TcpMediaTransport(
             for (nal in frame.nals) payloadBytes += 4L + nal.size.toLong()
             if (payloadBytes > MAX_FRAME_PAYLOAD) {
                 Log.w(TAG, "Dropping oversized video frame payload=$payloadBytes")
+                droppedFrameCount.incrementAndGet()
                 continue
             }
             var frameBytes = 0L
@@ -320,10 +326,12 @@ class TcpMediaTransport(
             while (frameQueue.size >= MAX_QUEUED_FRAMES) {
                 frameQueue.removeFirst()
                 dropped = true
+                droppedFrameCount.incrementAndGet()
             }
             lastFrameWasKeyframe = isKeyframe
             if (discardNonKeyFrames && !isKeyframe) {
                 // Discard non-key frames until the next keyframe.
+                discardedFrameCount.incrementAndGet()
                 return
             }
             if (isKeyframe) {
