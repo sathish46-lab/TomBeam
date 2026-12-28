@@ -66,6 +66,10 @@ final class AppServices: ObservableObject {
                 handler?.receiverState = .lost
             }
         }
+        handler.onSendClipboard = { [weak self, weak handler] text in
+            guard let fingerprint = handler?.pairedPeerFingerprint else { return }
+            self?.tlsServer?.send(text: text, to: fingerprint)
+        }
 
         pairing.setSessionHandler(handler)
 

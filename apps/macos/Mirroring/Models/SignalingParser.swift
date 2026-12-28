@@ -17,6 +17,8 @@ enum SignalingMessage {
     case sessionStarted(SessionStarted)
     case sessionStopped(SessionStopped)
     case connectionFailed(ConnectionFailed)
+    case clipboardSync(ClipboardSync)
+    case clipboardChunk(ClipboardChunk)
 }
 
 struct PairRequest: Equatable {
@@ -196,6 +198,83 @@ struct ConnectionFailed: Equatable {
     }
 }
 
+struct ClipboardFormat: Equatable {
+    let mime: String
+    let size: Int
+    let sha256: String
+    let data: Data?
+
+    var jsonObject: [String: Any] {
+        var dict: [String: Any] = [
+            "mime": mime,
+            "size": size,
+            "sha256": sha256,
+        ]
+        if let data = data {
+            dict["data"] = data.base64EncodedString()
+        }
+        return dict
+    }
+}
+
+struct ClipboardSync: Equatable {
+    let type = "clipboard_sync"
+    let version: Int
+    let deviceId: String
+    let sessionId: String?
+    let clipId: String
+    let origin: String
+    let formats: [ClipboardFormat]
+    let totalChunks: Int
+
+    var jsonObject: [String: Any] {
+        var dict: [String: Any] = [
+            "type": type,
+            "version": version,
+            "device_id": deviceId,
+            "clip_id": clipId,
+            "origin": origin,
+            "formats": formats.map { $0.jsonObject },
+            "total_chunks": totalChunks,
+        ]
+        if let sessionId = sessionId {
+            dict["session_id"] = sessionId
+        }
+        return dict
+    }
+}
+
+struct ClipboardChunk: Equatable {
+    let type = "clipboard_chunk"
+    let version: Int
+    let deviceId: String
+    let sessionId: String?
+    let clipId: String
+    let formatIndex: Int
+    let index: Int
+    let total: Int
+    let data: Data
+    let sha256: String
+
+    var jsonObject: [String: Any] {
+        var dict: [String: Any] = [
+            "type": type,
+            "version": version,
+            "device_id": deviceId,
+            "clip_id": clipId,
+            "format_index": formatIndex,
+            "index": index,
+            "total": total,
+            "data": data.base64EncodedString(),
+            "sha256": sha256,
+        ]
+        if let sessionId = sessionId {
+            dict["session_id"] = sessionId
+        }
+        return dict
+    }
+}
+
 enum SignalingParser {
     static let version = 3
 
@@ -219,6 +298,10 @@ enum SignalingParser {
         "invalid_token", "expired_token", "too_many_attempts",
         "unpaired_device", "invalid_request", "internal_error",
     ]
+    private static let clipboardMimes: Set<String> = ["text/plain", "text/html", "image/png"]
+    private static let clipboardMaxTextBytes = 1_048_576   // 1 MB
+    private static let clipboardMaxImageBytes = 10_485_760 // 10 MB
+    private static let clipboardInlineMaxBytes = 262_144   // 256 KB
 
     /// Parse a raw JSON text message into a typed signaling message.
     static func parse(_ text: String) throws -> SignalingMessage {
@@ -258,6 +341,10 @@ enum SignalingParser {
             return try parseSessionStopped(json)
         case "connection_failed":
             return try parseConnectionFailed(json)
+        case "clipboard_sync":
+            return try parseClipboardSync(json)
+        case "clipboard_chunk":
+            return try parseClipboardChunk(json)
         default:
             throw SignalingError.unknownType
         }
@@ -433,6 +520,86 @@ enum SignalingParser {
         ))
     }
 
+    private static func parseClipboardSync(_ json: [String: Any]) throws -> SignalingMessage {
+        try rejectExtra(json, allowed: Set(["type", "version", "device_id", "session_id", "clip_id", "origin", "formats", "total_chunks"]))
+        let clipId = try string(json, "clip_id")
+        guard matches(clipId, "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$") else {
+            throw SignalingError.invalidField("clip_id")
+        }
+        let origin = try enumString(json, "origin", allowed: ["android", "macos"])
+        guard let formatsArray = json["formats"] as? [[String: Any]],
+              !formatsArray.isEmpty, formatsArray.count <= 4 else {
+            throw SignalingError.invalidField("formats")
+        }
+        var formats: [ClipboardFormat] = []
+        var primarySeen = false
+        for (i, fmt) in formatsArray.enumerated() {
+            try rejectExtra(fmt, allowed: Set(["mime", "size", "sha256", "data"]))
+            let mime = try string(fmt, "mime")
+            guard clipboardMimes.contains(mime) else { throw SignalingError.invalidField("mime") }
+            if i == 0 { primarySeen = true }
+            let size = try intInRange(fmt, "size", 0...clipboardMaxImageBytes)
+            let mimeCap = (mime == "image/png") ? clipboardMaxImageBytes : clipboardMaxTextBytes
+            guard size <= mimeCap else { throw SignalingError.invalidField("size") }
+            let sha256 = try string(fmt, "sha256")
+            guard matches(sha256, "^[0-9a-f]{64}$") else { throw SignalingError.invalidField("sha256") }
+            var data: Data? = nil
+            if let dataStr = fmt["data"] as? String {
+                guard size <= clipboardInlineMaxBytes else {
+                    throw SignalingError.invalidField("data")
+                }
+                data = Data(base64Encoded: dataStr)
+                guard let data = data, data.count == size else {
+                    throw SignalingError.invalidField("data")
+                }
+            }
+            formats.append(ClipboardFormat(mime: mime, size: size, sha256: sha256, data: data))
+        }
+        guard primarySeen else { throw SignalingError.invalidField("formats") }
+        let totalChunks = try intInRange(json, "total_chunks", 0...10000)
+        let sessionId = try? optionalString(json, "session_id")
+        return .clipboardSync(ClipboardSync(
+            version: version,
+            deviceId: json["device_id"] as! String,
+            sessionId: sessionId,
+            clipId: clipId,
+            origin: origin,
+            formats: formats,
+            totalChunks: totalChunks
+        ))
+    }
+
+    private static func parseClipboardChunk(_ json: [String: Any]) throws -> SignalingMessage {
+        try rejectExtra(json, allowed: Set(["type", "version", "device_id", "session_id", "clip_id", "format_index", "index", "total", "data", "sha256"]))
+        let clipId = try string(json, "clip_id")
+        guard matches(clipId, "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$") else {
+            throw SignalingError.invalidField("clip_id")
+        }
+        let formatIndex = try intInRange(json, "format_index", 0...3)
+        let index = try intInRange(json, "index", 0...9999)
+        let total = try intInRange(json, "total", 1...10000)
+        guard index < total else { throw SignalingError.invalidField("index") }
+        let dataStr = try string(json, "data")
+        let data = Data(base64Encoded: dataStr)
+        guard let data = data, !data.isEmpty, data.count <= 65_536 else {
+            throw SignalingError.invalidField("data")
+        }
+        let sha256 = try string(json, "sha256")
+        guard matches(sha256, "^[0-9a-f]{64}$") else { throw SignalingError.invalidField("sha256") }
+        let sessionId = try? optionalString(json, "session_id")
+        return .clipboardChunk(ClipboardChunk(
+            version: version,
+            deviceId: json["device_id"] as! String,
+            sessionId: sessionId,
+            clipId: clipId,
+            formatIndex: formatIndex,
+            index: index,
+            total: total,
+            data: data,
+            sha256: sha256
+        ))
+    }
+
     // MARK: - Field validation
 
     private static func parseVideo(_ video: [String: Any]) throws -> VideoParams {
@@ -542,5 +709,13 @@ enum SignalingEncoder {
 
     static func encode(_ failed: ConnectionFailed) -> String? {
         encode(failed.jsonObject)
+    }
+
+    static func encode(_ sync: ClipboardSync) -> String? {
+        encode(sync.jsonObject)
+    }
+
+    static func encode(_ chunk: ClipboardChunk) -> String? {
+        encode(chunk.jsonObject)
     }
 }

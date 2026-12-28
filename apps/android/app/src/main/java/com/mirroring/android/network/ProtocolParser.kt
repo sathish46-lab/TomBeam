@@ -1,5 +1,7 @@
 package com.mirroring.android.network
 
+import java.util.Base64
+
 sealed class Json {
     object Null : Json()
     data class Str(val s: String) : Json()
@@ -327,6 +329,37 @@ data class ConnectionFailed(
     val message: String,
 ) : SignalingMessage
 
+data class ClipboardFormat(
+    val mime: String,
+    val size: Int,
+    val sha256: String,
+    val data: ByteArray? = null,
+)
+
+data class ClipboardSync(
+    val type: String = "clipboard_sync",
+    val version: Int,
+    val deviceId: String,
+    val sessionId: String?,
+    val clipId: String,
+    val origin: String,
+    val formats: List<ClipboardFormat>,
+    val totalChunks: Int,
+) : SignalingMessage
+
+data class ClipboardChunk(
+    val type: String = "clipboard_chunk",
+    val version: Int,
+    val deviceId: String,
+    val sessionId: String?,
+    val clipId: String,
+    val formatIndex: Int,
+    val index: Int,
+    val total: Int,
+    val data: ByteArray,
+    val sha256: String,
+) : SignalingMessage
+
 sealed interface SignalingMessage
 
 data class QrPayload(
@@ -355,6 +388,12 @@ private val failureCodes = setOf(
 )
 private val keyframeReasons = setOf("packet_loss", "decode_error", "quality_change", "startup")
 private val sessionIdPattern = "^[A-Za-z0-9_-]{8,64}$".toRegex()
+private val clipboardMimes = setOf("text/plain", "text/html", "image/png")
+private val clipboardMaxTextBytes = 1_048_576L
+private val clipboardMaxImageBytes = 10_485_760L
+private val clipboardInlineMaxBytes = 262_144L
+private val clipboardMaxChunkBytes = 65_536L
+private val uuidPattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$".toRegex()
 
 private fun parseVideoParams(obj: Json.Obj): VideoParams {
     requireNoExtraFields(obj, setOf(
@@ -403,6 +442,8 @@ object ProtocolParser {
             "session_started" -> parseSessionStarted(json)
             "session_stopped" -> parseSessionStopped(json)
             "connection_failed" -> parseConnectionFailed(json)
+            "clipboard_sync" -> parseClipboardSync(json)
+            "clipboard_chunk" -> parseClipboardChunk(json)
             else -> throw JsonException("unknown message type '$type'")
         }
     }
@@ -580,6 +621,101 @@ object ProtocolParser {
             sessionId = requireSessionId(obj),
             code = requireEnum(obj, "code", failureCodes),
             message = message,
+        )
+    }
+
+    fun parseClipboardSync(json: String): ClipboardSync {
+        val obj = requireObject(JsonParser.parse(json))
+        requireType(obj, "clipboard_sync")
+        requireVersion(obj)
+        requireDeviceId(obj)
+        requireNoExtraFields(obj, setOf(
+            "type", "version", "device_id", "session_id", "clip_id", "origin", "formats", "total_chunks"
+        ))
+        val clipId = requireString(obj, "clip_id")
+        if (!uuidPattern.matches(clipId)) throw JsonException("invalid clip_id")
+        val origin = requireString(obj, "origin")
+        if (!clipboardMimes.contains(origin) && origin != "android" && origin != "macos") {
+            throw JsonException("invalid origin '$origin'")
+        }
+        if (origin != "android" && origin != "macos") throw JsonException("invalid origin '$origin'")
+        val sessionId: String? = if (obj.map.containsKey("session_id")) {
+            val v = requireString(obj, "session_id")
+            if (!sessionIdPattern.matches(v)) throw JsonException("invalid session_id")
+            v
+        } else null
+        val formatsObj = obj.map["formats"] ?: throw JsonException("missing field 'formats'")
+        if (formatsObj !is Json.Arr) throw JsonException("field 'formats' must be an array")
+        val formatsList = formatsObj.list
+        if (formatsList.isEmpty() || formatsList.size > 4) throw JsonException("invalid formats length")
+        var primarySeen = false
+        val formats = formatsList.mapIndexed { i, fmt ->
+            val fmtObj = requireObject(fmt)
+            requireNoExtraFields(fmtObj, setOf("mime", "size", "sha256", "data"))
+            val mime = requireString(fmtObj, "mime")
+            if (!clipboardMimes.contains(mime)) throw JsonException("invalid mime '$mime'")
+            if (i == 0) primarySeen = true
+            val size = requireInt(fmtObj, "size")
+            val mimeCap = if (mime == "image/png") clipboardMaxImageBytes else clipboardMaxTextBytes
+            if (size < 0 || size > mimeCap) throw JsonException("size out of range for $mime")
+            val sha256 = requireString(fmtObj, "sha256")
+            if (!fingerprintPattern.matches(sha256)) throw JsonException("invalid sha256")
+            var data: ByteArray? = null
+            if (fmtObj.map.containsKey("data")) {
+                if (size > clipboardInlineMaxBytes) throw JsonException("data too large for inline")
+                val dataStr = requireString(fmtObj, "data")
+                data = Base64.getDecoder().decode(dataStr)
+                if (data == null || data.size != size) throw JsonException("invalid data")
+            }
+            ClipboardFormat(mime = mime, size = size, sha256 = sha256, data = data)
+        }
+        if (!primarySeen) throw JsonException("formats must have at least one entry")
+        val totalChunks = requireIntInRange(obj, "total_chunks", 0, 10000)
+        return ClipboardSync(
+            version = VERSION,
+            deviceId = requireString(obj, "device_id"),
+            sessionId = sessionId,
+            clipId = clipId,
+            origin = origin,
+            formats = formats,
+            totalChunks = totalChunks,
+        )
+    }
+
+    fun parseClipboardChunk(json: String): ClipboardChunk {
+        val obj = requireObject(JsonParser.parse(json))
+        requireType(obj, "clipboard_chunk")
+        requireVersion(obj)
+        requireDeviceId(obj)
+        requireNoExtraFields(obj, setOf(
+            "type", "version", "device_id", "session_id", "clip_id", "format_index", "index", "total", "data", "sha256"
+        ))
+        val clipId = requireString(obj, "clip_id")
+        if (!uuidPattern.matches(clipId)) throw JsonException("invalid clip_id")
+        val formatIndex = requireIntInRange(obj, "format_index", 0, 3)
+        val index = requireIntInRange(obj, "index", 0, 9999)
+        val total = requireIntInRange(obj, "total", 1, 10000)
+        if (index >= total) throw JsonException("index out of range")
+        val dataStr = requireString(obj, "data")
+        val data = Base64.getDecoder().decode(dataStr)
+        if (data == null || data.isEmpty() || data.size > clipboardMaxChunkBytes) throw JsonException("invalid data")
+        val sha256 = requireString(obj, "sha256")
+        if (!fingerprintPattern.matches(sha256)) throw JsonException("invalid sha256")
+        val sessionId: String? = if (obj.map.containsKey("session_id")) {
+            val v = requireString(obj, "session_id")
+            if (!sessionIdPattern.matches(v)) throw JsonException("invalid session_id")
+            v
+        } else null
+        return ClipboardChunk(
+            version = VERSION,
+            deviceId = requireString(obj, "device_id"),
+            sessionId = sessionId,
+            clipId = clipId,
+            formatIndex = formatIndex,
+            index = index,
+            total = total,
+            data = data,
+            sha256 = sha256,
         )
     }
 

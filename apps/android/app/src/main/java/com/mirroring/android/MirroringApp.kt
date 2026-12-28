@@ -1,7 +1,9 @@
 package com.mirroring.android
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
@@ -59,7 +61,9 @@ import com.mirroring.android.ui.theme.MirroringTheme
 @Composable
 fun MirroringApp() {
     val context = LocalContext.current
+    val prefs: SharedPreferences = context.getSharedPreferences("com.mirroring.android.prefs", Context.MODE_PRIVATE)
     var appearance by remember { mutableStateOf(AppearanceStore.read(context)) }
+    var clipboardEnabled by remember { mutableStateOf(prefs.getBoolean("clipboard_enabled", false)) }
     val systemDark = isSystemInDarkTheme()
     val darkTheme = when (appearance) {
         Appearance.System -> systemDark
@@ -357,13 +361,18 @@ fun MirroringApp() {
                         AppearanceStore.write(context, newAppearance)
                         appearance = newAppearance
                     },
+                    onOpenHome = { navigateToTopLevel("home") },
                     transportMode = transportMode,
                     onTransportModeChange = { newMode ->
                         TransportModeStore.write(context, newMode)
                     },
-                    onOpenHome = { navigateToTopLevel("home") },
                     pairedDevices = pairedDevicesMap,
                     onUnpair = { pairViewModel.unpair(it) },
+                    clipboardEnabled = clipboardEnabled,
+                    onClipboardEnabledChange = { enabled ->
+                        clipboardEnabled = enabled
+                        prefs.edit().putBoolean("clipboard_enabled", enabled).apply()
+                    },
                 )
             }
         }

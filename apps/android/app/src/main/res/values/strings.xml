@@ -143,4 +143,9 @@
     <string name="notification_sharing_title">Sharing your screen</string>
     <string name="notification_sharing_text">Tap to stop sharing</string>
     <string name="notification_stop_action">Stop</string>
+
+    <!-- Settings: clipboard -->
+    <string name="settings_clipboard_title">Clipboard sync</string>
+    <string name="settings_clipboard_label">Sync clipboard with Mac</string>
+    <string name="settings_clipboard_note">When on, copying on this phone sends text and images to the paired Mac, and vice versa. Requires both apps to be open and paired.</string>
 </resources>

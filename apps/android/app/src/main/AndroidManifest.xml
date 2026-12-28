@@ -31,11 +31,50 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Share-sheet "Send to Mac" target: transparent activity that reads the clip and sends it. -->
+        <activity
+            android:name=".screen.session.ClipboardSendActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
         <service
             android:name=".screen.ShareService"
             android:foregroundServiceType="mediaProjection"
             android:exported="false"
             android:enabled="true" />
+        <!-- Quick Settings tile for one-tap clipboard send. -->
+        <service
+            android:name=".screen.session.ClipboardTileService"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.tile.icon"
+                android:resource="@drawable/ic_launcher_foreground" />
+            <meta-data
+                android:name="android.service.quicksettings.tile.label"
+                android:value="@string/app_name" />
+        </service>
+        <!-- FileProvider for sharing clipboard images. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_provider_paths" />
+        </provider>
     </application>
 
 </manifest>

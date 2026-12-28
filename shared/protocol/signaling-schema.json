@@ -168,7 +168,9 @@
         { "$ref": "#/$defs/keyframe_request" },
         { "$ref": "#/$defs/session_started" },
         { "$ref": "#/$defs/session_stopped" },
-        { "$ref": "#/$defs/connection_failed" }
+        { "$ref": "#/$defs/connection_failed" },
+        { "$ref": "#/$defs/clipboard_sync" },
+        { "$ref": "#/$defs/clipboard_chunk" }
       ]
     },
     "qr_pairing_payload": {
@@ -407,6 +409,110 @@
           ]
         },
         "message": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "clipboard_sync": {
+      "title": "clipboard_sync",
+      "description": "Header for a clipboard transfer. Lists available formats; inline data for small entries, chunked transfer for images or anything over 256 KB.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "clip_id", "origin", "formats", "total_chunks"],
+      "properties": {
+        "type": { "const": "clipboard_sync" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "clip_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+          "description": "UUID v4 identifying this clipboard transfer."
+        },
+        "origin": {
+          "type": "string",
+          "enum": ["android", "macos"],
+          "description": "Origin platform of the clipboard content."
+        },
+        "formats": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mime", "size", "sha256"],
+            "properties": {
+              "mime": {
+                "type": "string",
+                "enum": ["text/plain", "text/html", "image/png"]
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10485760,
+                "description": "Byte size of this format's complete payload."
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "SHA-256 of this format's complete payload (echo key for primary flavor)."
+              },
+              "data": {
+                "type": "string",
+                "description": "Base64-encoded inline data, present only when size <= 262144 (256 KB) and no chunking needed."
+              }
+            }
+          }
+        },
+        "total_chunks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "Total number of clipboard_chunk messages to follow; 0 when all data is inline."
+        }
+      }
+    },
+    "clipboard_chunk": {
+      "title": "clipboard_chunk",
+      "description": "One 64 KB chunk of a clipboard transfer. Sent after clipboard_sync when total_chunks > 0.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "device_id", "clip_id", "format_index", "index", "total", "data", "sha256"],
+      "properties": {
+        "type": { "const": "clipboard_chunk" },
+        "version": { "$ref": "#/$defs/version" },
+        "device_id": { "$ref": "#/$defs/device_id" },
+        "session_id": { "$ref": "#/$defs/session_id" },
+        "clip_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "format_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "description": "Zero-based index into the clipboard_sync formats array."
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9999,
+          "description": "Zero-based chunk index within this format."
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "description": "Total chunks for this format."
+        },
+        "data": {
+          "type": "string",
+          "description": "Base64-encoded chunk data, at most 65536 bytes decoded."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 of this chunk's decoded data."
+        }
       }
     }
   }

@@ -1,5 +1,9 @@
 package com.mirroring.android
 
+import java.util.Base64
+import com.mirroring.android.network.ClipboardChunk
+import com.mirroring.android.network.ClipboardFormat
+import com.mirroring.android.network.ClipboardSync
 import com.mirroring.android.network.QrPayload
 import com.mirroring.android.network.ProtocolParser
 import kotlin.test.Test
@@ -8,6 +12,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import java.security.MessageDigest
 
 class ProtocolParserTest {
 
@@ -260,6 +265,100 @@ class ProtocolParserTest {
         val json = """{"type":"session_offer","version":3,"device_id":"phone-device-1","session_id":"session-1234","direction":"android_to_mac","transport":"wifi","media_port":19001,"video":$videoJson,"audio":$audioJson,"security":{"ssrc":305419896}}"""
         val message = ProtocolParser.parseSessionMessage(json)
         assertTrue(message is com.mirroring.android.network.SessionOffer)
+    }
+
+    private fun sha256Hex(data: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+    }
+
+    // MARK: - Clipboard sync tests
+
+    private val clipId = "01234567-89ab-cdef-0123-456789abcdef"
+    private val textData = "Hello, clipboard!"
+
+    @Test
+    fun parseValidClipboardSyncInlineText() {
+        val data = textData.toByteArray()
+        val sha = sha256Hex(data)
+        val b64 = Base64.getEncoder().encodeToString(data)
+        val json = """{"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"$clipId","origin":"android","formats":[{"mime":"text/plain","size":${data.size},"sha256":"$sha","data":"$b64"}],"total_chunks":0}"""
+        val sync = ProtocolParser.parseClipboardSync(json)
+        assertEquals("clipboard_sync", sync.type)
+        assertEquals(3, sync.version)
+        assertEquals("phone-device-1", sync.deviceId)
+        assertEquals(clipId, sync.clipId)
+        assertEquals("android", sync.origin)
+        assertEquals(1, sync.formats.size)
+        assertEquals("text/plain", sync.formats[0].mime)
+        assertEquals(data.size, sync.formats[0].size)
+        assertEquals(sha, sync.formats[0].sha256)
+        assertTrue(sync.formats[0].data!!.contentEquals(data))
+        assertEquals(0, sync.totalChunks)
+    }
+
+    @Test
+    fun parseValidClipboardSyncWithChunks() {
+        val badSha = "a".repeat(64)
+        val json = """{"type":"clipboard_sync","version":3,"device_id":"mac-device-1","session_id":"session-1234","clip_id":"$clipId","origin":"macos","formats":[{"mime":"image/png","size":100000,"sha256":"$badSha"}],"total_chunks":3}"""
+        val sync = ProtocolParser.parseClipboardSync(json)
+        assertEquals("session-1234", sync.sessionId)
+        assertEquals("macos", sync.origin)
+        assertEquals("image/png", sync.formats[0].mime)
+        assertEquals(100000, sync.formats[0].size)
+        assertNull(sync.formats[0].data)
+        assertEquals(3, sync.totalChunks)
+    }
+
+    @Test
+    fun parseValidClipboardChunk() {
+        val chunkData = byteArrayOf(1, 2, 3, 4)
+        val sha = sha256Hex(chunkData)
+        val b64 = Base64.getEncoder().encodeToString(chunkData)
+        val json = """{"type":"clipboard_chunk","version":3,"device_id":"phone-device-1","session_id":"session-1234","clip_id":"$clipId","format_index":0,"index":1,"total":3,"data":"$b64","sha256":"$sha"}"""
+        val chunk = ProtocolParser.parseClipboardChunk(json)
+        assertEquals("clipboard_chunk", chunk.type)
+        assertEquals(3, chunk.version)
+        assertEquals("phone-device-1", chunk.deviceId)
+        assertEquals("session-1234", chunk.sessionId)
+        assertEquals(clipId, chunk.clipId)
+        assertEquals(0, chunk.formatIndex)
+        assertEquals(1, chunk.index)
+        assertEquals(3, chunk.total)
+        assertTrue(chunk.data.contentEquals(chunkData))
+        assertEquals(sha, chunk.sha256)
+    }
+
+    @Test
+    fun rejectClipboardSyncBadMime() {
+        val badSha = "a".repeat(64)
+        val json = """{"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"$clipId","origin":"android","formats":[{"mime":"application/pdf","size":10,"sha256":"$badSha"}],"total_chunks":0}"""
+        assertFailsWith<Exception> { ProtocolParser.parseClipboardSync(json) }
+    }
+
+    @Test
+    fun rejectClipboardSyncOversizeText() {
+        val badSha = "a".repeat(64)
+        val json = """{"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"$clipId","origin":"android","formats":[{"mime":"text/plain","size":2000000,"sha256":"$badSha"}],"total_chunks":0}"""
+        assertFailsWith<Exception> { ProtocolParser.parseClipboardSync(json) }
+    }
+
+    @Test
+    fun rejectClipboardSyncBadHash() {
+        val json = """{"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"$clipId","origin":"android","formats":[{"mime":"text/plain","size":10,"sha256":"invalid","data":"dGVzdA=="}],"total_chunks":0}"""
+        assertFailsWith<Exception> { ProtocolParser.parseClipboardSync(json) }
+    }
+
+    @Test
+    fun rejectClipboardChunkBadHash() {
+        val json = """{"type":"clipboard_chunk","version":3,"device_id":"phone-device-1","clip_id":"$clipId","format_index":0,"index":0,"total":1,"data":"dGVzdA==","sha256":"badhashbadhashbadhashbadhashbadhashbadhashbadhashbadhash"}"""
+        assertFailsWith<Exception> { ProtocolParser.parseClipboardChunk(json) }
+    }
+
+    @Test
+    fun rejectClipboardSyncExtraFields() {
+        val badSha = "a".repeat(64)
+        val json = """{"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"$clipId","origin":"android","formats":[{"mime":"text/plain","size":10,"sha256":"$badSha"}],"total_chunks":0,"extra":"nope"}"""
+        assertFailsWith<Exception> { ProtocolParser.parseClipboardSync(json) }
     }
 
     private fun assertNull(value: Any?) {

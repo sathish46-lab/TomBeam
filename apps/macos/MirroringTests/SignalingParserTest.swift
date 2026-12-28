@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import Mirroring
 
 final class SignalingParserTest: XCTestCase {
@@ -233,5 +234,99 @@ final class SignalingParserTest: XCTestCase {
 
     func testInvalidJSON() {
         XCTAssertThrowsError(try SignalingParser.parse("not json")) { _ in }
+    }
+
+    // MARK: - Clipboard sync tests
+
+    private let clipId = "01234567-89ab-cdef-0123-456789abcdef"
+    private let textData = "Hello, clipboard!"
+    private let textSha256 = "1b5bf7e4c0b9e8c8f3a2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0"
+
+    func testValidClipboardSyncInlineText() throws {
+        let data = textData.data(using: .utf8)!
+        let sha = SHA256.hash(data: data).compactMap { String(format: "%02x", $0) }.joined()
+        let json = """
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":\(data.count),"sha256":"\(sha)","data":"\(data.base64EncodedString())"}],"total_chunks":0}
+        """
+        let message = try SignalingParser.parse(json)
+        guard case .clipboardSync(let sync) = message else {
+            return XCTFail("Expected clipboard_sync")
+        }
+        XCTAssertEqual(sync.clipId, clipId)
+        XCTAssertEqual(sync.origin, "android")
+        XCTAssertEqual(sync.formats.count, 1)
+        XCTAssertEqual(sync.formats[0].mime, "text/plain")
+        XCTAssertEqual(sync.formats[0].data, data)
+        XCTAssertEqual(sync.totalChunks, 0)
+    }
+
+    func testValidClipboardSyncWithChunks() throws {
+        let badSha = String(repeating: "a", count: 64)
+        let json = """
+        {"type":"clipboard_sync","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","clip_id":"\(clipId)","origin":"macos","formats":[{"mime":"image/png","size":100000,"sha256":"\(badSha)"}],"total_chunks":3}
+        """
+        let message = try SignalingParser.parse(json)
+        guard case .clipboardSync(let sync) = message else {
+            return XCTFail("Expected clipboard_sync")
+        }
+        XCTAssertEqual(sync.sessionId, sessionId)
+        XCTAssertEqual(sync.origin, "macos")
+        XCTAssertEqual(sync.formats[0].mime, "image/png")
+        XCTAssertEqual(sync.totalChunks, 3)
+        XCTAssertNil(sync.formats[0].data)
+    }
+
+    func testValidClipboardChunk() throws {
+        let chunkData = Data([1, 2, 3, 4])
+        let sha = SHA256.hash(data: chunkData).compactMap { String(format: "%02x", $0) }.joined()
+        let json = """
+        {"type":"clipboard_chunk","version":3,"device_id":"phone-device-1","session_id":"\(sessionId)","clip_id":"\(clipId)","format_index":0,"index":1,"total":3,"data":"\(chunkData.base64EncodedString())","sha256":"\(sha)"}
+        """
+        let message = try SignalingParser.parse(json)
+        guard case .clipboardChunk(let chunk) = message else {
+            return XCTFail("Expected clipboard_chunk")
+        }
+        XCTAssertEqual(chunk.clipId, clipId)
+        XCTAssertEqual(chunk.formatIndex, 0)
+        XCTAssertEqual(chunk.index, 1)
+        XCTAssertEqual(chunk.total, 3)
+        XCTAssertEqual(chunk.data, chunkData)
+    }
+
+    func testRejectClipboardSyncBadMime() throws {
+        let json = """
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"application/pdf","size":10,"sha256":"\(String(repeating: "a", count: 64))"}],"total_chunks":0}
+        """
+        XCTAssertThrowsError(try SignalingParser.parse(json)) { error in
+            XCTAssertEqual(error as? SignalingError, .invalidField("mime"))
+        }
+    }
+
+    func testRejectClipboardSyncOversizeText() throws {
+        let json = """
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":2000000,"sha256":"\(String(repeating: "a", count: 64))"}],"total_chunks":0}
+        """
+        XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
+    }
+
+    func testRejectClipboardSyncBadHash() throws {
+        let json = """
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":10,"sha256":"invalid","data":"dGVzdA=="}],"total_chunks":0}
+        """
+        XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
+    }
+
+    func testRejectClipboardChunkBadHash() throws {
+        let json = """
+        {"type":"clipboard_chunk","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","format_index":0,"index":0,"total":1,"data":"dGVzdA==","sha256":"\(String(repeating: "b", count: 64))"}
+        """
+        XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
+    }
+
+    func testRejectClipboardSyncExtraFields() throws {
+        let json = """
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":10,"sha256":"\(String(repeating: "a", count: 64))"}],"total_chunks":0,"extra":"nope"}
+        """
+        XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
     }
 }

@@ -280,7 +280,7 @@ final class TLSServer {
                                                token: request.token,
                                                deviceCertFingerprint: fingerprint),
                             on: connection)
-            case .sessionOffer, .sessionAnswer, .keyframeRequest, .sessionStarted, .sessionStopped, .connectionFailed:
+            case .sessionOffer, .sessionAnswer, .keyframeRequest, .sessionStarted, .sessionStopped, .connectionFailed, .clipboardSync, .clipboardChunk:
                 // Session messages only from paired clients.
                 guard self.paired.contains(fingerprint) else {
                     self.logRejection(.unpairedSession, fingerprint: fingerprint, type: .error)
@@ -325,6 +325,8 @@ final class TLSServer {
         case .sessionStopped(let stopped): return stopped.sessionId
         case .connectionFailed(let failed): return failed.sessionId
         case .pairRequest, .pairResult: return nil
+        case .clipboardSync(let sync): return sync.sessionId
+        case .clipboardChunk(let chunk): return chunk.sessionId
         }
     }
 
@@ -338,6 +340,8 @@ final class TLSServer {
         case .sessionStarted: return "session_started"
         case .sessionStopped: return "session_stopped"
         case .connectionFailed: return "connection_failed"
+        case .clipboardSync: return "clipboard_sync"
+        case .clipboardChunk: return "clipboard_chunk"
         }
     }
 
