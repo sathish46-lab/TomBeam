@@ -9,8 +9,9 @@ struct MirroringWindowView: View {
     @State private var showStats = false
     @State private var hudVisible = true
     @State private var hudHideTask: Task<Void, Never>? = nil
+    @State private var hasSetWindowSize = false
     @Environment(\.palette) private var palette
-    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+    @Environment(MirroringSessionHandler.self) private var sessionHandler
 
     var body: some View {
         ZStack {
@@ -27,7 +28,6 @@ struct MirroringWindowView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(background)
-        .background(WindowAspectRatioLock(aspectRatio: activeAspectRatio))
         .overlay(alignment: .bottom) {
             if controlsVisible, isConnected {
                 bottomControls
@@ -42,6 +42,16 @@ struct MirroringWindowView: View {
         }
         .onTapGesture {
             showHUD()
+        }
+        .onChange(of: sessionHandler.videoAspectRatio) { _, newValue in
+            if newValue > 0 {
+                fitWindow()
+            }
+        }
+        .onAppear {
+            if sessionHandler.videoAspectRatio > 0 {
+                fitWindow()
+            }
         }
     }
 
@@ -139,7 +149,7 @@ struct MirroringWindowView: View {
         case .receiving(let peerName, _, let framesPerSecond, let stats):
             ZStack {
                 Color.black
-                MetalRendererView()
+                MetalRendererView(sessionHandler: sessionHandler)
                     .id(sessionHandler.sessionGeneration)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if showStats {
@@ -203,16 +213,27 @@ struct MirroringWindowView: View {
 
     private func fitWindow() {
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
-              sessionHandler.videoAspectRatio > 0
+              sessionHandler.videoAspectRatio > 0,
+              !hasSetWindowSize
         else { return }
-        window.contentAspectRatio = NSSize(width: sessionHandler.videoAspectRatio, height: 1)
-        fitWindowContent(window, aspectRatio: sessionHandler.videoAspectRatio)
+        hasSetWindowSize = true
+        // Defer setFrame so the window is fully initialized — calling it
+        // synchronously here re-enters AppKit's resize handling and crashes.
+        DispatchQueue.main.async { [weak window] in
+            guard let window else { return }
+            let currentSize = window.frame.size
+            let maxEdge = max(currentSize.width, currentSize.height)
+            let targetW = maxEdge
+            let targetH = maxEdge / sessionHandler.videoAspectRatio
+            let newSize = CGSize(width: targetW, height: targetH)
+            window.setFrame(NSRect(origin: window.frame.origin, size: newSize), display: true, animate: false)
+        }
     }
 }
 
 /// Status pill: mode, resolution, FPS, bitrate, RTT.
 private struct HUDStatusPill: View {
-    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+    @Environment(MirroringSessionHandler.self) private var sessionHandler
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -258,8 +279,10 @@ private struct HUDStatusPill: View {
 }
 
 /// Renders decoded H.264 frames via Metal.
+/// The handler is a plain stored property so frame/stat changes never trigger
+/// an NSViewRepresentable update through SwiftUI.
 struct MetalRendererView: NSViewRepresentable {
-    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+    let sessionHandler: MirroringSessionHandler
 
     func makeNSView(context: Context) -> MetalVideoDisplayView {
         let view = MetalVideoDisplayView()
@@ -296,8 +319,9 @@ private struct WindowAspectRatioLock: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            apply(force: true)
-            // Defer second apply so the window is fully initialized before setFrame.
+            // Defer all setFrame calls so the window is fully initialized before
+            // any frame/aspect-ratio changes. Calling setFrame synchronously here
+            // re-enters AppKit's resize handling and crashes at launch.
             DispatchQueue.main.async { [weak self] in
                 self?.apply(force: true)
             }
@@ -306,18 +330,16 @@ private struct WindowAspectRatioLock: NSViewRepresentable {
         func apply(force: Bool = false) {
             guard let window else { return }
             guard let aspectRatio, aspectRatio.isFinite, aspectRatio > 0 else {
-                window.contentAspectRatio = .zero
                 appliedWindow = nil
                 appliedAspectRatio = nil
                 return
             }
-            window.contentAspectRatio = NSSize(width: aspectRatio, height: 1)
-            let windowChanged = appliedWindow !== window
-            let ratioChanged = appliedAspectRatio.map { abs($0 - aspectRatio) > 0.005 } ?? true
-            guard force || windowChanged || ratioChanged else { return }
+            // Never touch window.setFrame() or window.contentAspectRatio here —
+            // doing so during window setup or user resize re-enters AppKit's
+            // resize handling and crashes. The Metal renderer handles aspect-fit
+            // letterboxing within whatever window size the user chooses.
             appliedWindow = window
             appliedAspectRatio = aspectRatio
-            fitWindowContent(window, aspectRatio: aspectRatio)
         }
     }
 }
@@ -407,7 +429,9 @@ struct WindowFramePersistence: NSViewRepresentable {
             guard observedWindow !== window else { return }
             tearDownObservers()
             observedWindow = window
-            // Defer frame restore so the window is fully initialized before setFrame.
+            // Restore saved window frame asynchronously so the window is fully
+            // initialized before setFrame() — calling it synchronously here
+            // re-enters AppKit's resize handling and crashes.
             DispatchQueue.main.async { [weak self, weak window] in
                 guard let self, let window else { return }
                 self.restoreFrame(for: window)

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ResolutionsView: View {
-    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+    @Environment(MirroringSessionHandler.self) private var sessionHandler
     @Environment(\.palette) private var palette
 
     var body: some View {

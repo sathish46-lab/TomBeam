@@ -41,8 +41,7 @@ final class MetalVideoDisplayView: NSView, VideoSink {
             float2(1.0, 0.0)
         };
         VertexOut out;
-        // Apply aspect-fit scale and offset so the video is not stretched.
-        var pos = positions[vid];
+        float4 pos = positions[vid];
         pos.x = pos.x * uniforms.scale.x + uniforms.offset.x;
         pos.y = pos.y * uniforms.scale.y + uniforms.offset.y;
         out.position = pos;
@@ -63,9 +62,18 @@ final class MetalVideoDisplayView: NSView, VideoSink {
     private let renderPipelineState: MTLRenderPipelineState
     private let sampler: MTLSamplerState
 
+    private struct Uniforms {
+        var scaleX: Float
+        var scaleY: Float
+        var offX: Float
+        var offY: Float
+    }
+
     private var currentTexture: MTLTexture?
-    private var uniformsBuffer: MTLBuffer?
     private let textureLock = NSLock()
+    private let frameLock = NSLock()
+    private var pendingPixelBuffer: CVPixelBuffer?
+    private var drainScheduled = false
 
     override init(frame frameRect: NSRect) {
         guard let device = MTLCreateSystemDefaultDevice() else {
@@ -96,7 +104,6 @@ final class MetalVideoDisplayView: NSView, VideoSink {
         samplerDescriptor.sAddressMode = .clampToEdge
         samplerDescriptor.tAddressMode = .clampToEdge
         self.sampler = device.makeSamplerState(descriptor: samplerDescriptor)!
-        uniformsBuffer = device.makeBuffer(length: 16, options: .storageModeShared)
 
         super.init(frame: frameRect)
         commonInit()
@@ -129,7 +136,6 @@ final class MetalVideoDisplayView: NSView, VideoSink {
         samplerDescriptor.sAddressMode = .clampToEdge
         samplerDescriptor.tAddressMode = .clampToEdge
         self.sampler = device.makeSamplerState(descriptor: samplerDescriptor)!
-        uniformsBuffer = device.makeBuffer(length: 16, options: .storageModeShared)
 
         super.init(coder: coder)
         commonInit()
@@ -149,22 +155,36 @@ final class MetalVideoDisplayView: NSView, VideoSink {
         mtkView.enableSetNeedsDisplay = true
         mtkView.isPaused = true
         mtkView.framebufferOnly = false
-        mtkView.clearColor = MTLClearColor(red: 0.043, green: 0.082, blue: 0.071, alpha: 1.0) // #0B0D12
+        mtkView.clearColor = MTLClearColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
     }
 
     private let mtkView = MTKView()
 
-    /// Called by the decoder when a new CVPixelBuffer is decoded.
+    /// Called by the decoder for every decoded frame. Keeps only the newest
+    /// pending frame so a busy main thread drops stale frames instead of
+    /// building an ever-growing display backlog.
     func enqueue(_ pixelBuffer: CVPixelBuffer) {
-        if !Thread.isMainThread {
+        frameLock.lock()
+        pendingPixelBuffer = pixelBuffer
+        let shouldSchedule = !drainScheduled
+        if shouldSchedule { drainScheduled = true }
+        frameLock.unlock()
+        if shouldSchedule {
             DispatchQueue.main.async { [weak self] in
-                self?.enqueue(pixelBuffer)
+                self?.renderLatest()
             }
-            return
         }
-        guard let texture = textureFromPixelBuffer(pixelBuffer) else { return }
+    }
+
+    private func renderLatest() {
+        frameLock.lock()
+        let pixelBuffer = pendingPixelBuffer
+        pendingPixelBuffer = nil
+        drainScheduled = false
+        frameLock.unlock()
+        guard let pixelBuffer, let texture = textureFromPixelBuffer(pixelBuffer) else { return }
         textureLock.lock()
         currentTexture = texture
         textureLock.unlock()
@@ -172,7 +192,10 @@ final class MetalVideoDisplayView: NSView, VideoSink {
     }
 
     func clear() {
-        if !Thread.isMainThread {
+        frameLock.lock()
+        pendingPixelBuffer = nil
+        frameLock.unlock()
+        guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in self?.clear() }
             return
         }
@@ -215,40 +238,25 @@ extension MetalVideoDisplayView: MTKViewDelegate {
 
         textureLock.lock()
         let texture = currentTexture
-        let texSize = texture != nil ? CGSize(width: texture!.width, height: texture!.height) : .zero
         textureLock.unlock()
 
-        // Calculate aspect-fit: fit texture inside view bounds, letterbox/pillarbox the rest.
         let viewSize = view.drawableSize
-        var scaleX: Float = 1, scaleY: Float = 1, offX: Float = 0, offY: Float = 0
-        if texSize.width > 0 && texSize.height > 0 {
-            let viewAspect = viewSize.width / viewSize.height
-            let texAspect = texSize.width / texSize.height
-            if texAspect > viewAspect {
-                // Texture is wider: fit width, letterbox top/bottom
-                scaleX = Float(viewSize.width / texSize.width)
-                scaleY = scaleX
-                offY = Float((viewSize.height - texSize.height * CGFloat(scaleY)) / 2.0 / viewSize.height)
-            } else {
-                // Texture is taller: fit height, pillarbox left/right
-                scaleY = Float(viewSize.height / texSize.height)
-                scaleX = scaleY
-                offX = Float((viewSize.width - texSize.width * CGFloat(scaleX)) / 2.0 / viewSize.width)
+        let textureWidth = texture?.width ?? 0
+        let textureHeight = texture?.height ?? 0
+        var uniforms = Uniforms(scaleX: 1, scaleY: 1, offX: 0, offY: 0)
+        if textureWidth > 0, textureHeight > 0, viewSize.width > 0, viewSize.height > 0 {
+            let viewAspect = Float(viewSize.width / viewSize.height)
+            let textureAspect = Float(CGFloat(textureWidth) / CGFloat(textureHeight))
+            if textureAspect > viewAspect {
+                uniforms.scaleY = viewAspect / textureAspect
+            } else if textureAspect < viewAspect {
+                uniforms.scaleX = textureAspect / viewAspect
             }
-        }
-
-        // Upload uniforms (scaleX, scaleY, offX, offY)
-        if let buf = uniformsBuffer {
-            let ptr = buf.contents()
-            ptr.storeBytes(of: scaleX, as: Float.self)
-            ptr.storeBytes(of: scaleY, toByteOffset: 4, as: Float.self)
-            ptr.storeBytes(of: offX, toByteOffset: 8, as: Float.self)
-            ptr.storeBytes(of: offY, toByteOffset: 12, as: Float.self)
         }
 
         renderEncoder.label = "Mirroring Frame"
         renderEncoder.setRenderPipelineState(renderPipelineState)
-        renderEncoder.setVertexBuffer(uniformsBuffer, offset: 0, index: 0)
+        renderEncoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
         renderEncoder.setFragmentTexture(texture, index: 0)
         renderEncoder.setFragmentSamplerState(sampler, index: 0)
         renderEncoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)

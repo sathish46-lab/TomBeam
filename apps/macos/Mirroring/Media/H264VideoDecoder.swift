@@ -130,10 +130,13 @@ final class H264VideoDecoder {
             skipFrameAndRequestKeyframe(reason: "sample_buffer_failed")
             return
         }
+        // Asynchronous decompression keeps this queue from blocking on the
+        // VideoToolbox decoder. Output order is preserved because temporal
+        // processing is not enabled.
         let status = VTDecompressionSessionDecodeFrame(
             session,
             sampleBuffer: sampleBuffer,
-            flags: [],
+            flags: [._EnableAsynchronousDecompression],
             frameRefcon: nil,
             infoFlagsOut: nil
         )
@@ -203,11 +206,14 @@ final class H264VideoDecoder {
         var callbackRecord = VTDecompressionOutputCallbackRecord()
         callbackRecord.decompressionOutputCallback = h264DecoderOutputCallback
         callbackRecord.decompressionOutputRefCon = Unmanaged.passUnretained(self).toOpaque()
+        let decoderSpecification: [String: Any] = [
+            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String: true,
+        ]
         var newSession: VTDecompressionSession?
         let createStatus = VTDecompressionSessionCreate(
             allocator: kCFAllocatorDefault,
             formatDescription: newDescription,
-            decoderSpecification: nil,
+            decoderSpecification: decoderSpecification as CFDictionary,
             imageBufferAttributes: attributes as CFDictionary,
             outputCallback: &callbackRecord,
             decompressionSessionOut: &newSession
@@ -215,6 +221,14 @@ final class H264VideoDecoder {
         guard createStatus == noErr, let newSession else {
             os_log("H264Decoder: session create failed %{public}d", log: Self.log, type: .error, createStatus)
             return false
+        }
+        let realTimeStatus = VTSessionSetProperty(
+            newSession,
+            key: kVTDecompressionPropertyKey_RealTime,
+            value: kCFBooleanTrue
+        )
+        if realTimeStatus != noErr {
+            os_log("H264Decoder: real-time property not accepted %{public}d", log: Self.log, type: .info, realTimeStatus)
         }
         formatDescription = newDescription
         session = newSession

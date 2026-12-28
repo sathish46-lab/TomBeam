@@ -7,7 +7,7 @@ struct MirroringView: View {
     let onRetry: () -> Void
     let onStop: () -> Void
     @Environment(\.palette) private var palette
-    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+    @Environment(MirroringSessionHandler.self) private var sessionHandler
 
     var body: some View {
         PageLayout(subtitle: "Session status and permissions for this Mac.") {

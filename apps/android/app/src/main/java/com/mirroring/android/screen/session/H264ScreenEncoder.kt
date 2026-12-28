@@ -220,15 +220,15 @@ class H264ScreenEncoder(
             }
             codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         }
-        // Requested low-latency hint; MediaFormat.KEY_LATENCY is not a public constant,
-        // so use the codec-level low-latency parameter instead.
+        val inputSurface = codec.createInputSurface()
+        codec.start()
+        // Requested low-latency hint. It must be applied after start(), otherwise
+        // MediaCodec rejects the parameter and the encoder runs in normal mode.
         try {
             codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_LOW_LATENCY, 1) })
         } catch (e: Exception) {
             Log.w(TAG, "Low-latency parameter not accepted: ${e.message}")
         }
-        val inputSurface = codec.createInputSurface()
-        codec.start()
         val density = context.resources.displayMetrics.densityDpi
         val existingDisplay = virtualDisplay
         if (existingDisplay != null) {

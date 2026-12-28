@@ -121,7 +121,7 @@ class ShareSession private constructor(
     private var lastAdjustmentMs = 0L
 
     private var encoder: H264ScreenEncoder? = null
-    private var mediaTransport: MediaTransport? = null
+    @Volatile private var mediaTransport: MediaTransport? = null
     private var tlsClient: PinnedTlsClient? = null
     private var sessionId: String? = null
 
@@ -170,13 +170,12 @@ class ShareSession private constructor(
                     bitrateBps = BITRATE_BPS,
                     fps = currentFps,
                     onFrame = { nals, presentationTimeUs, keyframe ->
-                        try {
-                            executor.execute {
-                                if (state == SessionState.LIVE) {
-                                    mediaTransport?.sendNals(nals, presentationTimeUs, keyframe)
-                                }
-                            }
-                        } catch (_: Exception) {}
+                        // Called on the encoder thread. sendNals() is non-blocking
+                        // and keeps only the newest frame, so send directly to
+                        // avoid an extra executor hop on the latency path.
+                        if (state == SessionState.LIVE) {
+                            mediaTransport?.sendNals(nals, presentationTimeUs, keyframe)
+                        }
                     },
                     onError = { message ->
                         try { executor.execute { handleEncoderError(message) } } catch (_: Exception) {}

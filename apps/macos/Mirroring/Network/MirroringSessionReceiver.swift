@@ -12,11 +12,13 @@ final class MirroringSessionReceiver {
     private let queue = DispatchQueue(label: "com.mirroring.macos.receiver")
     private let queueKey = DispatchSpecificKey<Void>()
     private let statsLock = NSLock()
+    private let sinkLock = NSLock()
 
     private var media: TcpMediaReceiver?
     private var udpTransport: UdpMediaTransport?
     private var decoder: H264VideoDecoder?
     private var videoSink: VideoSink?
+    private var lastReportedSize: CGSize = .zero
     private var sessionId: String?
     private var peerFingerprint: String?
     private var remoteSsrc: UInt32 = 0
@@ -41,6 +43,7 @@ final class MirroringSessionReceiver {
     var onKeyframeRequest: ((KeyframeRequest) -> Void)?
     var onStats: ((Int, Double, Int, Int) -> Void)?
     var onDecodedFrame: ((CGSize) -> Void)?
+    var onFrameDecoded: (() -> Void)?
     var onConnectionFailed: ((String, String, String) -> Void)?
     var onHeartbeat: (() -> Void)?
     var onMediaPeer: ((String) -> Void)?
@@ -50,13 +53,23 @@ final class MirroringSessionReceiver {
     }
 
     func setVideoSink(_ sink: VideoSink?) {
-        if Thread.isMainThread {
-            videoSink = sink
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.videoSink = sink
-            }
-        }
+        sinkLock.lock()
+        videoSink = sink
+        sinkLock.unlock()
+    }
+
+    private func enqueueToSink(_ imageBuffer: CVImageBuffer) {
+        sinkLock.lock()
+        let sink = videoSink
+        sinkLock.unlock()
+        sink?.enqueue(imageBuffer)
+    }
+
+    private func clearVideoSink() {
+        sinkLock.lock()
+        let sink = videoSink
+        sinkLock.unlock()
+        sink?.clear()
     }
 
     func start(offer: SessionOffer, remoteHost: String?, peerFingerprint: String) {
@@ -144,20 +157,17 @@ final class MirroringSessionReceiver {
             self.statsLock.lock()
             self.framesDecoded += 1
             self.statsLock.unlock()
-            // Extract the CVPixelBuffer and hand it to the Metal sink.
+            // Hand the pixel buffer straight to the renderer. It coalesces to
+            // the newest frame and dispatches only the display update to main.
             if let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
+                self.enqueueToSink(imageBuffer)
+            }
+            self.onFrameDecoded?()
+            if size != self.lastReportedSize {
+                self.lastReportedSize = size
                 DispatchQueue.main.async { [weak self] in
-                    self?.videoSink?.enqueue(imageBuffer)
+                    self?.onDecodedFrame?(size)
                 }
-            }
-            self.queue.async {
-                self.onDecodedFrame?(size)
-            }
-        }
-        newDecoder.onVideoSizeChanged = { [weak self] size in
-            DispatchQueue.main.async { [weak self] in
-                self?.onDecodedFrame?(size)
-                // aspect ratio is updated by the handler from decoded size
             }
         }
         newDecoder.onDecodeError = { [weak self] in
@@ -186,17 +196,14 @@ final class MirroringSessionReceiver {
                 self.framesDecoded += 1
                 self.statsLock.unlock()
                 if let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
+                    self.enqueueToSink(imageBuffer)
+                }
+                self.onFrameDecoded?()
+                if size != self.lastReportedSize {
+                    self.lastReportedSize = size
                     DispatchQueue.main.async { [weak self] in
-                        self?.videoSink?.enqueue(imageBuffer)
+                        self?.onDecodedFrame?(size)
                     }
-                }
-                self.queue.async {
-                    self.onDecodedFrame?(size)
-                }
-            }
-            decoder?.onVideoSizeChanged = { [weak self] size in
-                DispatchQueue.main.async { [weak self] in
-                    self?.onDecodedFrame?(size)
                 }
             }
             decoder?.onDecodeError = { [weak self] in
@@ -353,7 +360,7 @@ final class MirroringSessionReceiver {
         decoder?.stop()
         decoder = nil
         DispatchQueue.main.async { [weak self] in
-            self?.videoSink?.clear()
+            self?.clearVideoSink()
         }
         sessionId = nil
         peerFingerprint = nil
@@ -364,6 +371,7 @@ final class MirroringSessionReceiver {
         onKeyframeRequest = nil
         onStats = nil
         onDecodedFrame = nil
+        onFrameDecoded = nil
         onConnectionFailed = nil
         onHeartbeat = nil
         onMediaPeer = nil

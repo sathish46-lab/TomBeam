@@ -1,10 +1,12 @@
+import Observation
 import SwiftUI
 import os
 import Network
 
 /// Handles incoming screen-share sessions from paired Android clients.
 /// Delegates to MirroringSessionReceiver for raw UDP/VideoToolbox media.
-final class MirroringSessionHandler: NSObject, ObservableObject {
+@Observable
+final class MirroringSessionHandler {
 
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "MirroringSession")
     private static let testLog = OSLog(subsystem: "com.mirroring.macos", category: "TestState")
@@ -21,29 +23,30 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
 
     /// Session state machine: idle, connecting, receiving, lost.
     /// "receiving" is only entered after the first decoded frame is reported.
-    @Published var receiverState: ReceiverState = .idle
+    var receiverState: ReceiverState = .idle
 
-    /// Frames decoded per second.
-    @Published var framesPerSecond = 0
+    /// Frames decoded per second, derived from the single stats publication.
+    var framesPerSecond: Int { debugStats.framesPerSecond }
 
     /// Increments per incoming session so the video renderer view is recreated
     /// cleanly instead of reusing a view from a dead session.
-    @Published var sessionGeneration = 0
+    var sessionGeneration = 0
 
-    /// Debug stats for overlay.
-    @Published var debugStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
+    /// Debug stats for overlay. Updated at most once per second.
+    var debugStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
 
     /// Video aspect ratio (width / height) of the remote stream, for window fit.
-    @Published var videoAspectRatio: CGFloat = 9.0 / 16.0
+    /// Only changes on the first frame or when the stream dimensions change.
+    var videoAspectRatio: CGFloat = 9.0 / 16.0
 
     /// Client-requested max edge (0 = Native), for the 0x02 control packet.
-    @Published var preferredMaxEdge: Int = 0
+    var preferredMaxEdge: Int = 0
 
     /// Client-requested bitrate in Mbps, for the 0x02 control packet.
-    @Published var preferredBitrateMbps: Int = 6
+    var preferredBitrateMbps: Int = 6
 
     /// Client-requested frame rate, for the 0x02 control packet.
-    @Published var preferredFps: Int = 60
+    var preferredFps: Int = 60
 
     /// Actual decoded video size (WxH) from frames, not packets. 0x0 when idle.
     var videoSize: CGSize = .zero
@@ -53,30 +56,31 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     var connectionMode: ConnectionMode = .none
 
     /// Media sub-transport within Wi-Fi: "tcp", "udp", or "none". For TESTSTATE logging.
-    var mediaTransport: String = "none"
+    @ObservationIgnored var mediaTransport: String = "none"
 
     /// Current session id (first 8 chars logged in TESTSTATE).
-    var sessionId: String? = nil
+    @ObservationIgnored var sessionId: String? = nil
 
     /// Monitors frame staleness: no frame for 3 s => lost.
-    private var staleFrameTimer: Timer?
+    @ObservationIgnored private var staleFrameTimer: Timer?
 
     /// Connecting timeout: no first frame within 10 s => lost.
-    private var connectingTimeoutTimer: Timer?
+    @ObservationIgnored private var connectingTimeoutTimer: Timer?
 
     /// Monitors Wi-Fi reachability. When Wi-Fi returns, resets to idle so a
     /// new offer from the phone is accepted.
-    private var pathMonitor: NWPathMonitor?
-    private var pathMonitorQueue = DispatchQueue(label: "com.mirroring.macos.network")
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var pathMonitorQueue = DispatchQueue(label: "com.mirroring.macos.network")
 
     /// TESTSTATE log timer: fires every 1 s while the app runs.
-    private var testStateTimer: Timer?
+    @ObservationIgnored private var testStateTimer: Timer?
 
     /// Whether a frame has ever been decoded in the current session.
-    private var hasReceivedFrame = false
+    @ObservationIgnored private var hasReceivedFrame = false
 
     /// Wall-clock time (ms) of the last decoded frame, for 3 s staleness detection.
-    private var lastFrameTimeMs: Int64 = 0
+    @ObservationIgnored private let frameTimestampLock = NSLock()
+    @ObservationIgnored private var lastFrameTimeMs: Int64 = 0
 
     enum ReceiverState: String, Equatable {
         case idle
@@ -92,8 +96,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         case none
     }
 
-    override init() {
-        super.init()
+    init() {
         startStaleFrameMonitor()
         startPathMonitor()
         startTestStateTimer()
@@ -133,15 +136,38 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         receiver?.sendControl(maxEdge: maxEdge, bitrateMbps: bitrateMbps, fps: fps ?? preferredFps)
     }
 
-    /// Transition to receiving once the first frame is decoded and refresh size.
-    func markFrameReceived(size: CGSize) {
+    /// Lightweight per-frame timestamp update. Safe to call off the main thread
+    /// and deliberately does not publish any UI-observable state.
+    func noteFrameDecoded() {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
+        frameTimestampLock.lock()
         lastFrameTimeMs = now
+        frameTimestampLock.unlock()
+    }
+
+    private func resetFrameTimestamp() {
+        frameTimestampLock.lock()
+        lastFrameTimeMs = 0
+        frameTimestampLock.unlock()
+    }
+
+    private func currentFrameTimestamp() -> Int64 {
+        frameTimestampLock.lock()
+        defer { frameTimestampLock.unlock() }
+        return lastFrameTimeMs
+    }
+
+    /// Called on the main thread only when a session's first frame arrives or
+    /// the decoded dimensions change. Per-frame updates never touch SwiftUI.
+    func markFrameReceived(size: CGSize) {
+        noteFrameDecoded()
         if size.width > 0, size.height > 0 {
-            videoSize = size
-            let ratio = size.width / size.height
-            if ratio.isFinite, ratio > 0 {
-                videoAspectRatio = ratio
+            if size != videoSize {
+                videoSize = size
+                let ratio = size.width / size.height
+                if ratio.isFinite, ratio > 0, abs(ratio - videoAspectRatio) > 0.0001 {
+                    videoAspectRatio = ratio
+                }
             }
         }
         guard !hasReceivedFrame else { return }
@@ -160,14 +186,14 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         receiver = nil
         videoSink = nil
         hasReceivedFrame = false
-        lastFrameTimeMs = 0
-        framesPerSecond = 0
-        connectionMode = .none
+        resetFrameTimestamp()
+        if connectionMode != .none { connectionMode = .none }
         mediaTransport = "none"
         sessionId = nil
-        videoSize = .zero
-        receiverState = .idle
-        debugStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
+        if videoSize != .zero { videoSize = .zero }
+        if receiverState != .idle { receiverState = .idle }
+        let idleStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
+        if debugStats != idleStats { debugStats = idleStats }
         os_log("MirroringSessionHandler: session stopped, state -> idle",
                log: Self.log, type: .info)
     }
@@ -275,8 +301,11 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         }
         created.onStats = { [weak self] fps, bitrateMbps, rttMs, framesPerSecond in
             DispatchQueue.main.async {
-                self?.debugStats = DebugStats(fps: fps, bitrateMbps: bitrateMbps, rttMs: rttMs, framesPerSecond: framesPerSecond)
-                self?.framesPerSecond = framesPerSecond
+                guard let self else { return }
+                let newStats = DebugStats(fps: fps, bitrateMbps: bitrateMbps, rttMs: rttMs, framesPerSecond: framesPerSecond)
+                if self.debugStats != newStats {
+                    self.debugStats = newStats
+                }
             }
         }
         created.onDecodedFrame = { [weak self] size in
@@ -284,10 +313,11 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
                 self?.markFrameReceived(size: size)
             }
         }
+        created.onFrameDecoded = { [weak self] in
+            self?.noteFrameDecoded()
+        }
         created.onHeartbeat = { [weak self] in
-            DispatchQueue.main.async {
-                self?.lastFrameTimeMs = Int64(Date().timeIntervalSince1970 * 1000)
-            }
+            self?.noteFrameDecoded()
         }
         created.onMediaPeer = { [weak self] host in
             DispatchQueue.main.async {
@@ -299,9 +329,10 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
 
     private func mediaPeerConnected(host: String) {
         guard receiverState == .connecting || receiverState == .receiving else { return }
-        connectionMode = Self.connectionMode(forPeerHost: host)
+        let newMode = Self.connectionMode(forPeerHost: host)
+        if connectionMode != newMode { connectionMode = newMode }
         os_log("MirroringSessionHandler: media peer connected host=%{public}@ mode=%{public}@",
-               log: Self.log, type: .info, host, connectionMode.rawValue)
+               log: Self.log, type: .info, host, newMode.rawValue)
     }
 
     static func connectionMode(forPeerHost host: String) -> ConnectionMode {
@@ -358,10 +389,11 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
         receiver = nil
         videoSink = nil
         hasReceivedFrame = false
-        lastFrameTimeMs = 0
-        framesPerSecond = 0
-        connectionMode = .none
+        resetFrameTimestamp()
+        if connectionMode != .none { connectionMode = .none }
         mediaTransport = "none"
+        let lostStats = DebugStats(fps: 0, bitrateMbps: 0.0, rttMs: 0, framesPerSecond: 0)
+        if debugStats != lostStats { debugStats = lostStats }
         receiverState = .lost
         onConnectionLost?()
     }
@@ -411,7 +443,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
     private func checkFrameStaleness() {
         guard receiverState == .receiving else { return }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        guard now - lastFrameTimeMs > 3000 else { return }
+        guard now - currentFrameTimestamp() > 3000 else { return }
         os_log("MirroringSessionHandler: no frame for 3 s, state -> lost",
                log: Self.log, type: .info)
         markLost()
@@ -420,7 +452,7 @@ final class MirroringSessionHandler: NSObject, ObservableObject {
 
 struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
-    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+    @Environment(MirroringSessionHandler.self) private var sessionHandler
 
     var body: some View {
         AppRoot {
@@ -442,7 +474,7 @@ struct MainWindowView: View {
 /// Observes the shared session handler so the video window transitions as
 /// soon as a phone starts or stops sharing.
 struct MirroringWindowHost: View {
-    @EnvironmentObject private var sessionHandler: MirroringSessionHandler
+    @Environment(MirroringSessionHandler.self) private var sessionHandler
 
     var body: some View {
         AppRoot {
@@ -522,7 +554,7 @@ struct MirroringApp: App {
         .windowResizability(.contentMinSize)
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)
-        .environmentObject(services.sessionHandler)
+        .environment(services.sessionHandler)
 
         Window("Mirroring", id: "mirroring") {
             MirroringWindowHost()
@@ -530,7 +562,7 @@ struct MirroringApp: App {
         }
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)
-        .environmentObject(services.sessionHandler)
+        .environment(services.sessionHandler)
         .defaultSize(width: 900, height: 600)
         .defaultPosition(.center)
         .windowStyle(.titleBar)
@@ -544,7 +576,7 @@ struct MirroringApp: App {
         }
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)
-        .environmentObject(services.sessionHandler)
+        .environment(services.sessionHandler)
         .defaultSize(width: 560, height: 520)
         .defaultPosition(.center)
     }
