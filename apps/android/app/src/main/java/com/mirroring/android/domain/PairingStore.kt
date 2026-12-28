@@ -19,6 +19,8 @@ data class PairedDevice(
     val name: String,
     val platform: String,
     val fingerprint: String,
+    val host: String = "",
+    val port: Int = 0,
 )
 
 sealed class ConsumeOutcome {
@@ -79,9 +81,16 @@ class PairingStore(
         synchronized(lock) { failureCount = 0 }
     }
 
-    fun addPairedDevice(deviceId: String, name: String, platform: String, fingerprint: String) {
+    fun addPairedDevice(
+        deviceId: String,
+        name: String,
+        platform: String,
+        fingerprint: String,
+        host: String = "",
+        port: Int = 0,
+    ) {
         synchronized(lock) {
-            pairedDevices[deviceId] = PairedDevice(deviceId, name, platform, fingerprint)
+            pairedDevices[deviceId] = PairedDevice(deviceId, name, platform, fingerprint, host, port)
         }
         savePairedDevices()
     }
@@ -114,6 +123,8 @@ class PairingStore(
             obj.put("name", device.name)
             obj.put("platform", device.platform)
             obj.put("fingerprint", device.fingerprint)
+            obj.put("host", device.host)
+            obj.put("port", device.port)
             array.put(obj)
         }
         editor.putString("paired_devices", array.toString())
@@ -131,7 +142,9 @@ class PairingStore(
                 val name = obj.getString("name")
                 val platform = obj.getString("platform")
                 val fingerprint = obj.getString("fingerprint")
-                map[deviceId] = PairedDevice(deviceId, name, platform, fingerprint)
+                val host = obj.optString("host", "")
+                val port = obj.optInt("port", 0)
+                map[deviceId] = PairedDevice(deviceId, name, platform, fingerprint, host, port)
             }
             pairedDevices = map
         } catch (e: JSONException) {

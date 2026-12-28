@@ -149,6 +149,8 @@ class PairingViewModel private constructor(private val context: Context) : ViewM
                         name = macName,
                         platform = "macos",
                         fingerprint = observed,
+                        host = host,
+                        port = port,
                     )
                     _pairedDevices.value = store.pairedDevicesSnapshot
                     PairUiState.Connected(macName, checkCode)

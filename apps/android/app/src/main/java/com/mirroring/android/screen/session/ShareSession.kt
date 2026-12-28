@@ -111,6 +111,14 @@ class ShareSession private constructor(
         fun sendClipboard(sync: ClipboardSync, chunks: List<ClipboardChunk>) {
             instance?.sendClipboard(sync, chunks)
         }
+
+        fun onClipboardSync(sync: ClipboardSync) {
+            instance?.onClipboardSync(sync)
+        }
+
+        fun onClipboardChunk(chunk: ClipboardChunk) {
+            instance?.onClipboardChunk(chunk)
+        }
     }
 
     private val executor = Executors.newSingleThreadExecutor { r ->
