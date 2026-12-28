@@ -1,5 +1,18 @@
 # TomBeam — LAN-only screen mirroring
 
+Dear Programmer:
+
+When i wrote this code, only god and
+AI knwe how it worked.
+Now, only god Knows it!
+
+Therefore, if you are tryping to optimize
+this routhing and it faild(most surly).
+please increase this counter as a
+warning for the next persons:
+
+tota_token_wasted_hear = 2Billion
+
 Android → Mac screen mirroring. Phone screen cast to Mac window. View only. No WebRTC.
 
 ```
@@ -28,24 +41,24 @@ LAN-only. Mutual-TLS. QR-only pairing. Raw H.264 over encrypted media transport.
 
 Phone app screens (from `docs/archive/shots/`):
 
-| Start sharing | During sharing | Stopped | End |
-|---|---|---|---|
+| Start sharing                                        | During sharing                                                 | Stopped                                          | End                                      |
+| ---------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------- |
 | ![Start sharing](docs/archive/shots/phone-start.png) | ![During sharing](docs/archive/shots/phone-during-sharing.png) | ![Stopped](docs/archive/shots/phone-stopped.png) | ![End](docs/archive/shots/phone-end.png) |
 
 ---
 
 ## Stack
 
-| Layer | Android | macOS |
-|-------|---------|-------|
-| Language | Kotlin | Swift |
-| UI | Jetpack Compose | SwiftUI |
-| Capture | MediaProjection + foreground service | ScreenCaptureKit |
-| Codec | MediaCodec (H.264) | VideoToolbox (H.264/HEVC) |
-| Render | SurfaceView/TextureView | Metal |
-| Signaling | Pinned-TLS WebSocket client | Pinned-TLS WebSocket server |
-| Identity | Android Keystore | macOS Keychain |
-| Min/target | minSdk 29, compile/targetSdk 36 | macOS 14+, Apple Silicon |
+| Layer      | Android                              | macOS                       |
+| ---------- | ------------------------------------ | --------------------------- |
+| Language   | Kotlin                               | Swift                       |
+| UI         | Jetpack Compose                      | SwiftUI                     |
+| Capture    | MediaProjection + foreground service | ScreenCaptureKit            |
+| Codec      | MediaCodec (H.264)                   | VideoToolbox (H.264/HEVC)   |
+| Render     | SurfaceView/TextureView              | Metal                       |
+| Signaling  | Pinned-TLS WebSocket client          | Pinned-TLS WebSocket server |
+| Identity   | Android Keystore                     | macOS Keychain              |
+| Min/target | minSdk 29, compile/targetSdk 36      | macOS 14+, Apple Silicon    |
 
 ---
 
@@ -102,11 +115,13 @@ dist/
 ## Install
 
 **Android:**
+
 ```bash
 adb install -r dist/Mirroring.apk
 ```
 
 **macOS:**
+
 ```bash
 cp -R dist/Mirroring.app /Applications/
 xattr -cr /Applications/Mirroring.app   # clear quarantine
@@ -139,13 +154,13 @@ TESTCONTRACT.md        # test contract for matrix.sh
 
 ## Phases
 
-| Phase | Status |
-|-------|--------|
-| 0. Docs, design, protocol, empty apps | Done |
-| 1. Discovery and pairing (QR only, TLS pinning) | Done |
-| 2. Android → Mac raw H.264 pipeline | Done |
-| 3. Mac → Android raw H.264 pipeline | Planned — not yet built |
-| 4. Reconnect, rotation, adaptive quality, polish | In progress |
+| Phase                                            | Status                  |
+| ------------------------------------------------ | ----------------------- |
+| 0. Docs, design, protocol, empty apps            | Done                    |
+| 1. Discovery and pairing (QR only, TLS pinning)  | Done                    |
+| 2. Android → Mac raw H.264 pipeline              | Done                    |
+| 3. Mac → Android raw H.264 pipeline              | Planned — not yet built |
+| 4. Reconnect, rotation, adaptive quality, polish | In progress             |
 
 ---
 

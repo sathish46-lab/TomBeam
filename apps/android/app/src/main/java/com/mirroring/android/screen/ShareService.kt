@@ -59,6 +59,7 @@ class ShareService : Service() {
                 val macDeviceId = intent.getStringExtra(EXTRA_MAC_DEVICE_ID) ?: return START_NOT_STICKY
                 val myDeviceId = intent.getStringExtra(EXTRA_MY_DEVICE_ID) ?: return START_NOT_STICKY
                 val myDeviceName = intent.getStringExtra(EXTRA_MY_DEVICE_NAME) ?: return START_NOT_STICKY
+                val audioEnabled = intent.getBooleanExtra(EXTRA_AUDIO_ENABLED, false)
 
                 // Start foreground FIRST with the mediaProjection type before any capture work (Android 14+).
                 try {
@@ -101,7 +102,9 @@ class ShareService : Service() {
                     macDeviceId = macDeviceId,
                     myDeviceId = myDeviceId,
                     myDeviceName = myDeviceName,
+                    audioEnabled = audioEnabled,
                     onStopped = {
+
                         if (generation == sessionGeneration) {
                             releaseWifiLock()
                             stopForeground(true)
@@ -202,5 +205,6 @@ class ShareService : Service() {
         const val EXTRA_MAC_DEVICE_ID = "com.mirroring.android.extra.MAC_DEVICE_ID"
         const val EXTRA_MY_DEVICE_ID = "com.mirroring.android.extra.MY_DEVICE_ID"
         const val EXTRA_MY_DEVICE_NAME = "com.mirroring.android.extra.MY_DEVICE_NAME"
+        const val EXTRA_AUDIO_ENABLED = "com.mirroring.android.extra.AUDIO_ENABLED"
     }
 }

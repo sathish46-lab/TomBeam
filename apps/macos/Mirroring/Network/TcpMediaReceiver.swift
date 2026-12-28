@@ -43,6 +43,8 @@ final class TcpMediaReceiver {
     var onKeyframeRequest: ((KeyframeRequest) -> Void)?
     var onVideoFrame: ((VideoFrame) -> Void)?
     var onVideoBytes: ((Int) -> Void)?
+    var onAudioConfig: (([UInt8]) -> Void)?
+    var onAudioFrame: ((AudioFrame) -> Void)?
     var onRttUpdated: ((Int) -> Void)?
     var onHeartbeat: (() -> Void)?
     var onMediaPeer: ((String) -> Void)?
@@ -397,6 +399,15 @@ final class TcpMediaReceiver {
             switch type {
             case 0x05: // complete video frame (timestamp + keyframe + NAL list)
                 parseVideoFrame(payload)
+            case 0x06:
+                parseAudioFrame(payload)
+            case 0x07:
+                guard !payload.isEmpty else {
+                    os_log("TcpMediaReceiver: empty audio config",
+                           log: Self.log, type: .error)
+                    return
+                }
+                onAudioConfig?(payload)
             case 0x01: // legacy single video NAL
                 onVideoBytes?(payload.count)
                 frameSequence &+= 1
@@ -474,6 +485,22 @@ final class TcpMediaReceiver {
             keyframe: keyframe,
             nals: nals
         ))
+    }
+
+    private func parseAudioFrame(_ payload: [UInt8]) {
+        guard payload.count >= 9 else {
+            os_log("TcpMediaReceiver: truncated audio frame %{public}d",
+                   log: Self.log, type: .error, payload.count)
+            return
+        }
+        let timestampUs = UInt64(bitPattern: Self.readI64(Array(payload[0..<8])))
+        let data = Array(payload[8...])
+        guard !data.isEmpty else {
+            os_log("TcpMediaReceiver: empty audio access unit",
+                   log: Self.log, type: .error)
+            return
+        }
+        onAudioFrame?(AudioFrame(timestampUs: timestampUs, data: data))
     }
 
     /// Reply to an Android ping with a 0x04 pong echoing the 8-byte timestamp.
@@ -580,6 +607,8 @@ final class TcpMediaReceiver {
         onKeyframeRequest = nil
         onVideoFrame = nil
         onVideoBytes = nil
+        onAudioConfig = nil
+        onAudioFrame = nil
         onRttUpdated = nil
         onHeartbeat = nil
         onMediaPeer = nil

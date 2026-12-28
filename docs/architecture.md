@@ -33,7 +33,7 @@ Directions, one at a time: Android → Mac first, then Mac → Android. Out of s
 ### TCP media framing (Wi-Fi)
 
 - One mutual-TLS TCP connection per media session carries video, audio and control frames; frames are length-prefixed by a type field.
-- Frame header (all multibyte big-endian): type (0x01 video NAL, 0x02 control, 0x03 ping, 0x04 pong), 4-byte payload length, payload. Control carries maxEdge and bitrateMbps; ping/pong carry an 8-byte timestamp.
+- Frame header (all multibyte big-endian): type (0x01 legacy video NAL, 0x02 control, 0x03 ping, 0x04 pong, 0x05 video frame, 0x06 audio frame, 0x07 audio config), 4-byte payload length, payload. Control carries maxEdge and bitrateMbps; ping/pong carry an 8-byte timestamp. Audio frames carry an 8-byte timestamp followed by one AAC access unit; audio config carries the AudioSpecificConfig bytes.
 - Android enqueues whole H.264 NALs without blocking capture. A bounded queue keeps the newest frames and drops stale ones; after a drop it requests a sync/IDR frame (rate-limited).
 - Sending is non-blocking and must never block capture, encode, or UI threads. Drop stale frames instead of queuing; request a keyframe after loss.
 - RTP-like STAP-A/FU-A packetization and <=1200-byte pacing are completed in Phase 4.
@@ -54,9 +54,9 @@ Directions, one at a time: Android → Mac first, then Mac → Android. Out of s
 
 ### Audio
 
-- Audio uses the same TCP media session and TLS encryption, with its own frame type and timestamps. Its SSRC allocation is finalized when audio is implemented; video must remain unaffected.
+- Audio uses the same TCP media session and TLS encryption with frame types 0x06 (audio frame) and 0x07 (AudioSpecificConfig), plus monotonic capture timestamps. It has its own bounded send queue so video drops never drop audio and audio never blocks video capture. Audio over the experimental UDP transport is not implemented yet; TCP and USB use this path.
 - First codec: AAC-LC, 48 kHz, mono or stereo, about 128 kbps, encoded with Android MediaCodec and decoded with AudioToolbox/AVAudioConverter on macOS. Audio jitter tolerance may be slightly larger than video; presentation timestamps keep audio and video aligned.
-- Android captures with `AudioPlaybackCaptureConfiguration`; blocked apps yield silence, detected after a few seconds of zero samples. The app never requests audio focus.
+- Android captures with `AudioPlaybackCaptureConfiguration`; blocked apps yield silence, detected after a few seconds of zero samples. The app asks for `RECORD_AUDIO` only when sharing starts and never requests audio focus. If permission is denied, screen sharing continues without audio.
 
 ### USB transport
 

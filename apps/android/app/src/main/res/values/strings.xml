@@ -71,6 +71,7 @@
     <string name="pair_connected_title">Paired with %1$s</string>
     <string name="pair_connected_body">This Mac is now listed on your Home screen.</string>
     <string name="notification_permission_denied">Allow notifications so the Stop control stays visible while sharing.</string>
+    <string name="audio_permission_denied">Audio permission wasn\'t allowed. Sharing will continue without sound.</string>
     <string name="check_code_label">Check code</string>
     <string name="check_code_example">(e.g: 189-332-574)</string>
 
@@ -90,7 +91,7 @@
     <string name="mirroring_sharing_body">Your screen is visible on this Mac. A notification with Stop stays visible while you share.</string>
     <string name="mirroring_sharing_ready_title">Share your screen with %1$s</string>
     <string name="mirroring_sharing_ready_body">Tap Start sharing, then approve the system screen-capture prompt to show your screen on this Mac.</string>
-    <string name="mirroring_privacy_note">Only video is shared. Touch, audio, clipboard and files stay on your phone.</string>
+    <string name="mirroring_privacy_note">Screen and audio from supported apps are shared. Touch, clipboard and files stay on your phone.</string>
     <string name="mirroring_stop_sharing">Stop sharing</string>
     <string name="mirroring_start_sharing">Start sharing</string>
     <string name="mirroring_reconnect">Reconnect</string>

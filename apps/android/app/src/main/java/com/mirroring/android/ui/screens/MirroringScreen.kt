@@ -134,6 +134,8 @@ fun MirroringScreen(
         lastStatsTime = System.currentTimeMillis()
     }
 
+    val pendingAudioEnabled = remember { mutableStateOf(false) }
+
     val captureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -151,6 +153,7 @@ fun MirroringScreen(
                     putExtra(ShareService.EXTRA_MAC_DEVICE_ID, sharingDevice?.macDeviceId ?: "")
                     putExtra(ShareService.EXTRA_MY_DEVICE_ID, pairViewModel?.getMyDeviceId() ?: "")
                     putExtra(ShareService.EXTRA_MY_DEVICE_NAME, pairViewModel?.getMyDeviceName() ?: "")
+                    putExtra(ShareService.EXTRA_AUDIO_ENABLED, pendingAudioEnabled.value)
                 }
                 ShareSessionStatus.clear()
                 context.startForegroundService(serviceIntent)
@@ -181,6 +184,32 @@ fun MirroringScreen(
         captureLauncher.launch(intent)
     }
 
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        pendingAudioEnabled.value = granted
+        if (!granted) {
+            Toast.makeText(
+                context,
+                R.string.audio_permission_denied,
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        launchCapture()
+    }
+
+    fun requestAudioOrCapture() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingAudioEnabled.value = true
+            launchCapture()
+        } else {
+            pendingAudioEnabled.value = false
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -191,7 +220,7 @@ fun MirroringScreen(
                 Toast.LENGTH_LONG,
             ).show()
         }
-        launchCapture()
+        requestAudioOrCapture()
     }
 
     fun startSharing() {
@@ -200,7 +229,7 @@ fun MirroringScreen(
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            launchCapture()
+            requestAudioOrCapture()
         }
     }
 

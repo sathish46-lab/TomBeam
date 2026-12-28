@@ -54,6 +54,8 @@ final class TcpMediaSecurityTest: XCTestCase {
 
     private func startReceiver(offer: SessionOffer? = nil,
                                onPeer: ((String) -> Void)? = nil,
+                               onAudioConfig: (([UInt8]) -> Void)? = nil,
+                               onAudioFrame: ((AudioFrame) -> Void)? = nil,
                                answer: @escaping (SessionAnswer) -> Void,
                                failed: @escaping (String, String) -> Void) throws -> UInt16 {
         let identity = try XCTUnwrap(serverIdentity)
@@ -71,6 +73,8 @@ final class TcpMediaSecurityTest: XCTestCase {
             portSemaphore.signal()
         }
         receiver?.onMediaPeer = onPeer
+        receiver?.onAudioConfig = onAudioConfig
+        receiver?.onAudioFrame = onAudioFrame
         receiver?.start(offer: offer ?? makeOffer())
         guard portSemaphore.wait(timeout: .now() + 3) == .success else {
             throw NSError(domain: "TcpMediaSecurityTest", code: 1,
@@ -136,6 +140,44 @@ final class TcpMediaSecurityTest: XCTestCase {
         XCTAssertTrue(client.waitForReady(timeout: 3))
         let ack = client.sendAuthAndReadAck(sessionId: sessionId, token: "wrong-wrong-wrong-wrong-wrong-wrong-wrong-wrong", timeout: 2)
         XCTAssertNil(ack, "Wrong media token must not receive MRM1 OK")
+    }
+
+    func testAudioConfigAndFrameAreParsedAfterAuthorization() throws {
+        let configSemaphore = DispatchSemaphore(value: 0)
+        let frameSemaphore = DispatchSemaphore(value: 0)
+        var receivedConfig: [UInt8]?
+        var receivedFrame: AudioFrame?
+        let port = try startReceiver(
+            onAudioConfig: { config in
+                receivedConfig = config
+                configSemaphore.signal()
+            },
+            onAudioFrame: { frame in
+                receivedFrame = frame
+                frameSemaphore.signal()
+            },
+            answer: { self.lastAnswer = $0 },
+            failed: { _, _ in }
+        )
+        let token = try XCTUnwrap(lastAnswer?.security.token)
+        let client = connectClient(port: port, identity: try XCTUnwrap(serverIdentity))
+        defer { client.close() }
+        XCTAssertEqual(try XCTUnwrap(client.sendAuthAndReadAck(sessionId: sessionId, token: token)), "MRM1 OK")
+
+        client.sendRaw([0x07, 0x00, 0x00, 0x00, 0x02, 0x11, 0x88])
+        XCTAssertEqual(configSemaphore.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(receivedConfig, [0x11, 0x88])
+
+        let timestamp: Int64 = 0x0102030405060708
+        var audioBytes: [UInt8] = [0x06, 0x00, 0x00, 0x00, 12]
+        for shift in stride(from: 56, through: 0, by: -8) {
+            audioBytes.append(UInt8((timestamp >> Int64(shift)) & 0xFF))
+        }
+        audioBytes.append(contentsOf: [0xDE, 0xAD, 0xBE, 0xEF])
+        client.sendRaw(audioBytes)
+        XCTAssertEqual(frameSemaphore.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(receivedFrame?.timestampUs, UInt64(bitPattern: timestamp))
+        XCTAssertEqual(receivedFrame?.data, [0xDE, 0xAD, 0xBE, 0xEF])
     }
 
     func testUsbMediaLoopbackPortReportsLoopbackPeer() throws {
@@ -367,6 +409,13 @@ final class MediaTestClient {
         attempt()
         guard semaphore.wait(timeout: .now() + timeout) == .success else { return nil }
         return outcome
+    }
+
+    func sendRaw(_ bytes: [UInt8]) {
+        let semaphore = DispatchSemaphore(value: 0)
+        connection.send(content: Data(bytes), contentContext: .defaultMessage, isComplete: true,
+                        completion: .contentProcessed { _ in semaphore.signal() })
+        _ = semaphore.wait(timeout: .now() + 2)
     }
 
     func close() {

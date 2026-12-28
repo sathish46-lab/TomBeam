@@ -29,8 +29,8 @@ android {
         applicationId = "com.mirroring.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         // MIRRORING_ALLOW_MANUAL_PAIRING: when true, the 9-digit manual check-code
         // path is enabled on the Pair screen (nypad entry). Manual entry skips
         // certificate pinning — the check code match provides verification.

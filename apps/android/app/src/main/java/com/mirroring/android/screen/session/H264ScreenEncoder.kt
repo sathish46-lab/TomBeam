@@ -71,6 +71,8 @@ class H264ScreenEncoder(
         var keyframeRequests: Long = 0
     }
 
+    fun currentProjection(): MediaProjection? = projection
+
     fun currentCaptureSize(maxCap: Int = 2560): Pair<Int, Int> {
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")

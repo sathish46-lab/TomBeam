@@ -38,6 +38,7 @@ class ShareSession private constructor(
     private val macDeviceId: String,
     private val myDeviceId: String,
     private val myDeviceName: String,
+    private val audioEnabled: Boolean = false,
     private val onStats: ((DebugStats) -> Unit)? = null,
     private val onError: ((ShareErrorKind, String?) -> Unit)? = null,
 ) {
@@ -63,6 +64,7 @@ class ShareSession private constructor(
             myDeviceId: String,
             myDeviceName: String,
             onStopped: (() -> Unit)?,
+            audioEnabled: Boolean = false,
             onStats: ((DebugStats) -> Unit)? = null,
             onError: ((ShareErrorKind, String?) -> Unit)? = null,
         ) {
@@ -70,7 +72,7 @@ class ShareSession private constructor(
             instance = ShareSession(
                 context, pinnedFingerprintSha256, keyManagers,
                 host, mediaHost, port, macDeviceId, myDeviceId, myDeviceName,
-                onStats, onError,
+                audioEnabled, onStats, onError,
             )
             instance!!.start(resultCode, resultData, onStopped)
         }
@@ -121,6 +123,8 @@ class ShareSession private constructor(
     private var lastAdjustmentMs = 0L
 
     private var encoder: H264ScreenEncoder? = null
+    private var audioCapture: AacAudioCapture? = null
+    @Volatile private var lastAudioConfig: ByteArray? = null
     @Volatile private var mediaTransport: MediaTransport? = null
     private var tlsClient: PinnedTlsClient? = null
     private var sessionId: String? = null
@@ -194,6 +198,7 @@ class ShareSession private constructor(
                 )
                 encoder = capture
                 capture.start()
+                startAudioCapture(capture)
                 Log.d(TAG, "capture.start() done, calling beginSession()")
                 if (!beginSession()) {
                     Log.e(TAG, "beginSession() returned false — tearing down")
@@ -211,6 +216,40 @@ class ShareSession private constructor(
                 tearDown()
             }
         }
+    }
+
+    private fun startAudioCapture(capture: H264ScreenEncoder) {
+        if (!audioEnabled) {
+            Log.d(TAG, "Audio capture disabled for this share session")
+            return
+        }
+        if (mediaTransportMode == "udp") {
+            Log.i(TAG, "Audio capture skipped: UDP media transport does not carry audio yet")
+            return
+        }
+        val projection = capture.currentProjection()
+        if (projection == null) {
+            Log.w(TAG, "Audio capture skipped: MediaProjection unavailable")
+            return
+        }
+        val audio = AacAudioCapture(
+            context = context,
+            projection = projection,
+            onConfig = { config ->
+                lastAudioConfig = config.copyOf()
+                if (state == SessionState.LIVE) {
+                    mediaTransport?.sendAudioConfig(config)
+                }
+            },
+            onFrame = { accessUnit, timestampUs ->
+                if (state == SessionState.LIVE) {
+                    mediaTransport?.sendAudioFrame(accessUnit, timestampUs)
+                }
+            },
+            onError = { message -> Log.w(TAG, "Audio capture error: $message") },
+        )
+        audioCapture = audio
+        audio.start()
     }
 
     fun stop() {
@@ -522,6 +561,7 @@ class ShareSession private constructor(
             return
         }
         mediaTransport = newTransport
+        lastAudioConfig?.let { newTransport.sendAudioConfig(it) }
         lastFramesDropped = 0
         lastFramesDiscarded = 0
         state = SessionState.LIVE
@@ -643,6 +683,10 @@ class ShareSession private constructor(
         stopReconnectTimer()
         closeNetwork()
         sessionId = null
+        val audio = audioCapture
+        audioCapture = null
+        lastAudioConfig = null
+        try { audio?.stop() } catch (_: Exception) {}
         val capture = encoder
         encoder = null
         try { capture?.stop() } catch (_: Exception) {}
@@ -817,7 +861,9 @@ class ShareSession private constructor(
                 "keyframes=${encoderStats?.keyframes ?: 0} " +
                 "dropped=${droppedDelta + discardedDelta} " +
                 "queue_drops=$droppedDelta discard_skips=$discardedDelta " +
-                "keyframe_requests=${encoderStats?.keyframeRequests ?: 0}")
+                "keyframe_requests=${encoderStats?.keyframeRequests ?: 0} " +
+                "audio_frames=${mediaNow?.audioFramesSent ?: 0} " +
+                "audio_drops=${mediaNow?.audioFramesDropped ?: 0}")
         }
 
         val stats = DebugStats(

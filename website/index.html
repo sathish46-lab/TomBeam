@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TomBeam — LAN-only screen mirroring</title>
+    <meta name="description" content="LAN-only screen mirroring app for Android and macOS. Mirror your phone screen to your Mac over Wi-Fi. View only. No WebRTC. No cloud.">
+    <meta name="theme-color" content="#0B0D12">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <!-- Navigation -->
+    <nav class="navbar" id="navbar">
+        <div class="nav-container">
+            <div class="nav-logo">
+                <div class="logo-mark"></div>
+                <span>TomBeam</span>
+            </div>
+            <div class="nav-links" id="navLinks">
+                <a href="#features">Features</a>
+                <a href="#how-it-works">How it works</a>
+                <a href="#security">Security</a>
+                <a href="#download">Download</a>
+            </div>
+            <button class="nav-toggle" id="navToggle" aria-label="Toggle menu">
+                <span></span><span></span><span></span>
+            </button>
+        </div>
+    </nav>
+
+    <!-- Hero -->
+    <header class="hero" id="hero">
+        <div class="hero-container">
+            <div class="hero-content">
+                <span class="badge">LAN-only &bull; View only</span>
+                <h1>Mirror your phone<br>to your Mac.</h1>
+                <p class="hero-subtitle">TomBeam is a LAN-only screen mirroring app. Cast your Android screen to your Mac over Wi-Fi with end-to-end encrypted media. No cloud, no accounts, no internet relay.</p>
+                <div class="hero-cta">
+                    <a href="#download" class="btn btn-primary">Download for Android</a>
+                    <a href="#download" class="btn btn-secondary">Download for macOS</a>
+                </div>
+                <div class="hero-stats">
+                    <div class="stat">
+                        <span class="stat-value">1080p</span>
+                        <span class="stat-label">max resolution</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-value">30 FPS</span>
+                        <span class="stat-label">smooth mirroring</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-value">4&ndash;8 Mbps</span>
+                        <span class="stat-label">bitrate</span>
+                    </div>
+                </div>
+            </div>
+            <div class="hero-visual">
+                <div class="phone-mockup">
+                    <div class="phone-screen">
+                        <div class="phone-header">Pair your Mac</div>
+                        <div class="qr-placeholder">QR</div>
+                        <div class="check-code">123&ndash;456&ndash;789</div>
+                        <div class="phone-note">Scan the QR on your Mac</div>
+                    </div>
+                </div>
+                <div class="mac-mockup">
+                    <div class="mac-window">
+                        <div class="mac-titlebar">
+                            <div class="mac-controls">
+                                <div class="dot red"></div>
+                                <div class="dot yellow"></div>
+                                <div class="dot green"></div>
+                            </div>
+                            <span class="mac-title">Mirroring</span>
+                        </div>
+                        <div class="mac-screen">
+                            <div class="mirror-content">
+<span class="status-badge">Sharing</span>
+                                <div class="placeholder-video"></div>
+                                <div class="stats-overlay">
+                                    <span>FPS: 30</span>
+                                    <span>Bitrate: 6.0 Mbps</span>
+                                    <span>RTT: 12 ms</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Features -->
+    <section class="section" id="features">
+        <div class="container">
+            <div class="section-header">
+                <h2>Built for privacy</h2>
+                <p>Everything stays on your local network. Nothing leaves your Wi-Fi.</p>
+            </div>
+            <div class="features-grid">
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </div>
+                    <h3>No cloud, no accounts</h3>
+                    <p>Peer-to-peer over your LAN. No internet connection required. No sign-up, no login, no tracking.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    </div>
+                    <h3>QR-only pairing</h3>
+                    <p>Mac shows a QR code with its certificate fingerprint. Scan it with your phone to pair. A 9-digit check code confirms you scanned the right one.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/></svg>
+                    </div>
+                    <h3>Mutual-TLS encrypted</h3>
+                    <p>Both sides present certificates. Media runs over mutual-TLS with per-session single-use tokens. Keys and tokens are never logged.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 2 17 12 22"/></svg>
+                    </div>
+                    <h3>View only</h3>
+                    <p>Screen mirroring is view-only. No remote touch, no clipboard, no file transfer. You stay in control of your phone.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                    </div>
+                    <h3>1080p &bull; 30 FPS</h3>
+                    <p>Hardware-accelerated H.264 encoding (MediaCodec on Android, VideoToolbox on Mac). No B-frames, CBR for low latency.</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9.09C10 10 11 10 12 10s2 0 3-1c1-1 1-2 1-3s0-2-1-3-2-1-3-1-3 0-3 1c0 1 0 2 1 3 0 1 1 2 1 2z"/></svg>
+                    </div>
+                    <h3>Debug overlay</h3>
+                    <p>Live FPS, bitrate, and RTT displayed on both phone and Mac while sharing.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- How it works -->
+    <section class="section section-alt" id="how-it-works">
+        <div class="container">
+            <div class="section-header">
+                <h2>How it works</h2>
+                <p>Pair once, mirror anytime. One direction at a time.</p>
+            </div>
+            <div class="steps">
+                <div class="step">
+                    <div class="step-number">1</div>
+                    <div class="step-content">
+                        <h3>Pair your devices</h3>
+                        <p>Open Mirroring on your Mac and generate a QR code. Scan it with your Android phone, or type the 9-digit check code shown under the QR.</p>
+                    </div>
+                </div>
+                <div class="step">
+                    <div class="step-number">2</div>
+                    <div class="step-content">
+                        <h3>Start sharing</h3>
+                        <p>Tap "Start sharing" on your phone. Approve the system screen-capture prompt when it appears.</p>
+                    </div>
+                </div>
+                <div class="step">
+                    <div class="step-number">3</div>
+                    <div class="step-content">
+                        <h3>Watch on Mac</h3>
+                        <p>Your phone screen appears in a window on your Mac, keeping the phone's aspect ratio. Stop from either side.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Security -->
+    <section class="section" id="security">
+        <div class="container">
+            <div class="section-header">
+                <h2>Security model</h2>
+                <p>Designed from the ground up to keep your screen private.</p>
+            </div>
+            <div class="security-grid">
+                <div class="security-item">
+                    <h4>TLS everywhere</h4>
+                    <p>Signaling runs over pinned-TLS WebSocket. Media runs over mutual-TLS TCP. Unpaired devices are rejected.</p>
+                </div>
+                <div class="security-item">
+                    <h4>Single-use tokens</h4>
+                    <p>Pairing tokens expire in 60 seconds. Media tokens are single-use per session. Max 5 failed pairing attempts.</p>
+                </div>
+                <div class="security-item">
+                    <h4>Certificate pinning</h4>
+                    <p>QR scan uses full certificate pinning. Manual check-code entry skips pinning — the code match provides verification.</p>
+                </div>
+                <div class="security-item">
+                    <h4>Key storage</h4>
+                    <p>Private keys never leave Android Keystore or macOS Keychain. Key and token material is never logged.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Download -->
+    <section class="section section-cta" id="download">
+        <div class="container">
+            <div class="cta-content">
+                <h2>Ready to mirror?</h2>
+                <p>Download TomBeam for your device. Both apps are signed and ready to install.</p>
+                <div class="download-grid">
+                    <div class="download-card">
+                        <div class="download-icon">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="2" x2="12" y2="22"/><path d="M17 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2z"/></svg>
+                        </div>
+                        <h3>Android APK</h3>
+                        <p>Android 8.0+ (minSdk 29). Install via adb or sideload.</p>
+                        <a href="https://github.com/sathish46-lab/TomBeam/releases/latest/download/Mirroring.apk" class="btn btn-primary btn-download">
+                            <span>Download APK</span>
+                            <span class="btn-arrow">&rarr;</span>
+                        </a>
+                        <p class="download-note">Signed release build. Use <code>adb install -r Mirroring.apk</code>.</p>
+                    </div>
+                    <div class="download-card">
+                        <div class="download-icon">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+                        </div>
+                        <h3>macOS App</h3>
+                        <p>macOS 14+, Apple Silicon. Signed and notarized-ready.</p>
+                        <a href="https://github.com/sathish46-lab/TomBeam/releases/latest/download/Mirroring.dmg" class="btn btn-primary btn-download">
+                            <span>Download DMG</span>
+                            <span class="btn-arrow">&rarr;</span>
+                        </a>
+                        <p class="download-note">Copy to /Applications. First launch may show a Keychain prompt.</p>
+                    </div>
+                </div>
+                <div class="build-info">
+                    <p><strong>Build from source:</strong></p>
+                    <div class="code-block">
+                        <code>git clone https://github.com/sathish46-lab/TomBeam.git<br>&nbsp;&nbsp;cd TomBeam<br>&nbsp;&nbsp;./build.sh all</code>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="footer">
+        <div class="container">
+            <div class="footer-content">
+                <div class="footer-logo">
+                    <div class="logo-mark"></div>
+                    <span>TomBeam</span>
+                </div>
+                <p class="footer-tagline">LAN-only screen mirroring for Android &mac; macOS.</p>
+                <div class="footer-links">
+                    <a href="https://github.com/sathish46-lab/TomBeam">GitHub</a>
+                    <a href="#security">Security</a>
+                    <a href="#download">Download</a>
+                </div>
+                <p class="footer-copyright">&copy; 2026 TomBeam. MIT License.</p>
+            </div>
+        </div>
+    </footer>
+
+    <script src="script.js"></script>
+</body>
+</html>

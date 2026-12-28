@@ -17,6 +17,7 @@ final class MirroringSessionReceiver {
     private var media: TcpMediaReceiver?
     private var udpTransport: UdpMediaTransport?
     private var decoder: H264VideoDecoder?
+    private var audioPlayer: AudioPlaybackEngine?
     private var videoSink: VideoSink?
     private var lastReportedSize: CGSize = .zero
     private var sessionId: String?
@@ -107,8 +108,10 @@ final class MirroringSessionReceiver {
 
         let newMedia = TcpMediaReceiver(expectedPeerFingerprint: peerFingerprint)
         let newDecoder = H264VideoDecoder()
+        let newAudio = AudioPlaybackEngine(audio: offer.audio)
         media = newMedia
         decoder = newDecoder
+        audioPlayer = newAudio
 
         newMedia.onAnswer = { [weak self] answer in
             self?.onAnswer?(answer)
@@ -151,6 +154,12 @@ final class MirroringSessionReceiver {
             self.statsLock.unlock()
             self.decoder?.decode(frame)
         }
+        newMedia.onAudioConfig = { [weak newAudio] config in
+            newAudio?.setConfig(config)
+        }
+        newMedia.onAudioFrame = { [weak newAudio] frame in
+            newAudio?.enqueue(frame)
+        }
 
         newDecoder.onDecodedFrame = { [weak self] sampleBuffer, size in
             guard let self else { return }
@@ -179,6 +188,8 @@ final class MirroringSessionReceiver {
     }
 
     private func _startUdp(offer: SessionOffer) {
+        os_log("MirroringSessionReceiver: UDP transport audio is not supported; continuing video only",
+               log: Self.log, type: .info)
         // Generate a fresh 32-byte media secret for this session (never reused).
         let secretKey = SymmetricKey(size: .bits256)
         let secretBytes = Array(secretKey.withUnsafeBytes { Array($0) })
@@ -346,6 +357,19 @@ final class MirroringSessionReceiver {
                decoderMetrics.skipToKeyframe,
                keyframeAgeMs,
                decoderMetrics.lastSkipReason)
+        if let audioMetrics = audioPlayer?.metrics(),
+           audioMetrics.configReceived || audioMetrics.framesReceived > 0 {
+            os_log("AUDIOSTATS session=%{public}@ config=%{public}d frames_rx=%{public}d frames_decoded=%{public}d pcm_frames=%{public}d bytes=%{public}d engine=%{public}d silent=%{public}d",
+                   log: Self.log, type: .info,
+                   sessionShort,
+                   audioMetrics.configByteCount,
+                   audioMetrics.framesReceived,
+                   audioMetrics.framesDecoded,
+                   audioMetrics.pcmFramesDecoded,
+                   audioMetrics.bytesReceived,
+                   audioMetrics.engineRunning ? 1 : 0,
+                   audioMetrics.silent ? 1 : 0)
+        }
         onStats?(fps, bitrateMbps, rtt, framesPerSecond)
     }
 
@@ -357,6 +381,8 @@ final class MirroringSessionReceiver {
         media = nil
         udpTransport?.stop()
         udpTransport = nil
+        audioPlayer?.stopAndWait()
+        audioPlayer = nil
         decoder?.stop()
         decoder = nil
         DispatchQueue.main.async { [weak self] in

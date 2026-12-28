@@ -194,6 +194,8 @@ interface MediaTransport {
     fun connect(): Boolean
     fun close()
     fun sendNals(nals: List<ByteArray>, timestampUs: Long, keyframe: Boolean)
+    fun sendAudioConfig(config: ByteArray) {}
+    fun sendAudioFrame(accessUnit: ByteArray, timestampUs: Long) {}
     fun sendPing(nowMs: Long): Boolean
     var bytesSent: Long
     var framesSent: Long
@@ -201,6 +203,8 @@ interface MediaTransport {
     var queueWaitMsTotal: Long
     val framesDropped: Long get() = 0
     val framesDiscarded: Long get() = 0
+    val audioFramesSent: Long get() = 0
+    val audioFramesDropped: Long get() = 0
     var onStaleFrameDropped: (() -> Unit)?
     var onBitrateDown: ((Int) -> Unit)?
     var onBitrateUp: ((Int) -> Unit)?

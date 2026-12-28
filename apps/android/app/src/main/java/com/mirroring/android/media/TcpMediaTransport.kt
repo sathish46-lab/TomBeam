@@ -28,6 +28,8 @@ import javax.net.ssl.KeyManager
 ///   0x05 video frame (Android -> Mac): [0x05][4-byte payloadLen][8-byte timestampUs]
 ///       [1-byte flags (bit0 keyframe)][2-byte nalCount]
 ///       repeated nalCount: [4-byte nalLen][NAL bytes]
+///   0x06 audio frame (Android -> Mac): [0x06][4-byte payloadLen][8-byte timestampUs][AAC access unit]
+///   0x07 audio config (Android -> Mac): [0x07][4-byte payloadLen][AudioSpecificConfig bytes]
 ///   0x01 video NAL   (Android -> Mac legacy): [0x01][4-byte length][NAL bytes]
 ///   0x02 control     (Mac   -> Android): [0x02][2-byte maxEdge][2-byte bitrateMbps][2-byte fps]
 ///
@@ -51,11 +53,15 @@ class TcpMediaTransport(
         const val TYPE_PING = 0x03
         const val TYPE_PONG = 0x04
         const val TYPE_VIDEO_FRAME = 0x05
+        const val TYPE_AUDIO_FRAME = 0x06
+        const val TYPE_AUDIO_CONFIG = 0x07
         const val MAX_NAL_LEN = 4_000_000
         const val MAX_FRAME_PAYLOAD = 16_000_000
+        const val MAX_AUDIO_PAYLOAD = 64 * 1024
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 2_000
         const val MAX_QUEUED_FRAMES = 1
+        const val MAX_QUEUED_AUDIO = 24
         const val DROP_SYNC_INTERVAL_MS = 500L
 
         fun readLong(bytes: ByteArray, offset: Int = 0): Long {
@@ -81,7 +87,14 @@ class TcpMediaTransport(
         val keyframe: Boolean,
         val nals: List<ByteArray>,
     )
+    private class QueuedAudio(
+        val timestampUs: Long,
+        val data: ByteArray,
+        val isConfig: Boolean,
+    )
     private val frameQueue = ArrayDeque<QueuedFrame>()
+    private val audioQueue = ArrayDeque<QueuedAudio>()
+    private var preferAudio = false
 
     @Volatile private var socket: javax.net.ssl.SSLSocket? = null
     @Volatile private var out: DataOutputStream? = null
@@ -94,8 +107,12 @@ class TcpMediaTransport(
     @Volatile override var framesSent: Long = 0
     private val droppedFrameCount = AtomicLong()
     private val discardedFrameCount = AtomicLong()
+    private val audioDroppedCount = AtomicLong()
+    @Volatile private var audioFramesSentCount = 0L
     override val framesDropped: Long get() = droppedFrameCount.get()
     override val framesDiscarded: Long get() = discardedFrameCount.get()
+    override val audioFramesSent: Long get() = audioFramesSentCount
+    override val audioFramesDropped: Long get() = audioDroppedCount.get()
 
     /// Milliseconds spent blocked waiting for the send queue (writer side).
     /// Updated on every sendNals enqueue and sendLoop dequeue.
@@ -172,7 +189,11 @@ class TcpMediaTransport(
             }
             synchronized(queueLock) {
                 frameQueue.clear()
+                audioQueue.clear()
+                preferAudio = false
                 lastDropSyncMs = 0L
+                audioFramesSentCount = 0L
+                audioDroppedCount.set(0L)
                 queueLock.notifyAll()
             }
             val sender = Thread({ sendLoop() }, "TcpMediaSender").apply {
@@ -196,9 +217,10 @@ class TcpMediaTransport(
 
     private fun sendLoop() {
         while (running) {
-            val frame: QueuedFrame
+            val frame: QueuedFrame?
+            val audio: QueuedAudio?
             synchronized(queueLock) {
-                while (running && frameQueue.isEmpty()) {
+                while (running && frameQueue.isEmpty() && audioQueue.isEmpty()) {
                     try {
                         queueLock.wait()
                     } catch (_: InterruptedException) {
@@ -206,15 +228,28 @@ class TcpMediaTransport(
                     }
                 }
                 if (!running) return
-                frame = frameQueue.removeFirst()
+                if (!audioQueue.isEmpty() && (frameQueue.isEmpty() || preferAudio)) {
+                    audio = audioQueue.removeFirst()
+                    frame = null
+                    preferAudio = false
+                } else {
+                    frame = frameQueue.removeFirst()
+                    audio = null
+                    preferAudio = true
+                }
             }
             val output = out
             if (output == null) {
                 close()
                 return
             }
+            if (audio != null) {
+                if (!writeAudio(output, audio)) return
+                continue
+            }
+            val currentFrame = frame ?: continue
             var payloadBytes = 11L
-            for (nal in frame.nals) payloadBytes += 4L + nal.size.toLong()
+            for (nal in currentFrame.nals) payloadBytes += 4L + nal.size.toLong()
             if (payloadBytes > MAX_FRAME_PAYLOAD) {
                 Log.w(TAG, "Dropping oversized video frame payload=$payloadBytes")
                 droppedFrameCount.incrementAndGet()
@@ -226,10 +261,10 @@ class TcpMediaTransport(
                 synchronized(writeLock) {
                     output.writeByte(TYPE_VIDEO_FRAME)
                     output.writeInt(payloadBytes.toInt())
-                    output.writeLong(frame.timestampUs)
-                    output.writeByte(if (frame.keyframe) 1 else 0)
-                    output.writeShort(frame.nals.size)
-                    for (nal in frame.nals) {
+                    output.writeLong(currentFrame.timestampUs)
+                    output.writeByte(if (currentFrame.keyframe) 1 else 0)
+                    output.writeShort(currentFrame.nals.size)
+                    for (nal in currentFrame.nals) {
                         output.writeInt(nal.size)
                         output.write(nal)
                     }
@@ -246,6 +281,36 @@ class TcpMediaTransport(
             bytesSent += frameBytes
             framesSent++
         }
+    }
+
+    private fun writeAudio(output: DataOutputStream, audio: QueuedAudio): Boolean {
+        val payloadBytes = if (audio.isConfig) audio.data.size.toLong() else 8L + audio.data.size.toLong()
+        if (payloadBytes <= 0 || payloadBytes > MAX_AUDIO_PAYLOAD) {
+            Log.w(TAG, "Dropping invalid audio payload=$payloadBytes")
+            return true
+        }
+        try {
+            synchronized(writeLock) {
+                if (audio.isConfig) {
+                    output.writeByte(TYPE_AUDIO_CONFIG)
+                    output.writeInt(payloadBytes.toInt())
+                    output.write(audio.data)
+                } else {
+                    output.writeByte(TYPE_AUDIO_FRAME)
+                    output.writeInt(payloadBytes.toInt())
+                    output.writeLong(audio.timestampUs)
+                    output.write(audio.data)
+                }
+                output.flush()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "TLS audio send failed: ${e.javaClass.simpleName}")
+            close()
+            return false
+        }
+        bytesSent += payloadBytes + 5
+        audioFramesSentCount++
+        return true
     }
 
     private fun receiveLoop(socket: javax.net.ssl.SSLSocket, input: DataInputStream) {
@@ -358,6 +423,38 @@ class TcpMediaTransport(
         }
     }
 
+    override fun sendAudioConfig(config: ByteArray) {
+        if (config.isEmpty() || config.size > MAX_AUDIO_PAYLOAD) return
+        val copy = config.copyOf()
+        synchronized(queueLock) {
+            if (!running || out == null) return
+            audioQueue.clear()
+            audioQueue.addLast(QueuedAudio(0L, copy, isConfig = true))
+            queueLock.notifyAll()
+        }
+    }
+
+    override fun sendAudioFrame(accessUnit: ByteArray, timestampUs: Long) {
+        if (accessUnit.isEmpty() || 8L + accessUnit.size > MAX_AUDIO_PAYLOAD) return
+        val copy = accessUnit.copyOf()
+        synchronized(queueLock) {
+            if (!running || out == null) return
+            if (audioQueue.size >= MAX_QUEUED_AUDIO) {
+                val iterator = audioQueue.iterator()
+                while (iterator.hasNext()) {
+                    if (!iterator.next().isConfig) {
+                        iterator.remove()
+                        audioDroppedCount.incrementAndGet()
+                        break
+                    }
+                }
+                if (audioQueue.size >= MAX_QUEUED_AUDIO) return
+            }
+            audioQueue.addLast(QueuedAudio(timestampUs, copy, isConfig = false))
+            queueLock.notifyAll()
+        }
+    }
+
     fun sendControl(maxEdge: Int, bitrateMbps: Int, fps: Int) {
         val output = out
         if (output == null || !running) return
@@ -435,6 +532,8 @@ class TcpMediaTransport(
         running = false
         synchronized(queueLock) {
             frameQueue.clear()
+            audioQueue.clear()
+            preferAudio = false
             queueLock.notifyAll()
         }
         synchronized(lock) { closeLocked() }
