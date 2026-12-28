@@ -121,16 +121,18 @@ final class AudioPlaybackEngine {
             NotificationCenter.default.removeObserver(configObserver)
             self.configObserver = nil
         }
-        if let player, let engine {
-            engine.disconnectNodeInput(player)
-        }
         player?.stop()
-        engine?.stop()
+        if let engine {
+            engine.disconnectNodeInput(engine.mainMixerNode)
+            engine.reset()
+            engine.stop()
+        }
         engine = nil
         player = nil
         converter = nil
         compressedFormat = nil
         pcmFormat = nil
+        configBytes = nil
         setEngineRunning(false)
         stopped = false
     }
