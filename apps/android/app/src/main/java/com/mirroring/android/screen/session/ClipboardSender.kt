@@ -16,6 +16,8 @@ import java.util.Collections
 import java.util.HashMap
 import java.util.HashSet
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.text.toByteArray
 
 /// Reads the clipboard when the app gains focus and sends it to the Mac.
@@ -51,6 +53,7 @@ class ClipboardSender(private val context: Context) {
     }
 
     /// Ensure a standalone TLS connection to the Mac's signaling port exists.
+    /// Blocks briefly (max 5 s) for the handshake to complete.
     private fun ensureConnected() {
         if (tlsClient != null) return
         val device = store.pairedDevicesSnapshot.values.firstOrNull()
@@ -61,7 +64,10 @@ class ClipboardSender(private val context: Context) {
         }
         val fingerprint = device.fingerprint
         Log.i(TAG, "ClipboardSender: connecting to ${device.host}:${device.port}")
-        tlsClient = PinnedTlsClient.create(device.fingerprint.takeIf { it.isNotEmpty() })
+        tlsClient = PinnedTlsClient.createWithClientCert(
+            fingerprint.takeIf { it.isNotEmpty() },
+            com.mirroring.android.domain.CertificateStore.keyManagers(),
+        )
         tlsClient!!.setReceiveCallback { text ->
             handleIncomingClipboard(text)
         }
@@ -69,6 +75,7 @@ class ClipboardSender(private val context: Context) {
             Log.w(TAG, "ClipboardSender: TLS connection closed")
             tlsClient = null
         }
+        val connected = CountDownLatch(1)
         connectThread = Thread({
             try {
                 tlsClient!!.connect(device.host, device.port)
@@ -77,10 +84,18 @@ class ClipboardSender(private val context: Context) {
             } catch (e: Exception) {
                 Log.e(TAG, "ClipboardSender: connect failed: ${e.javaClass.simpleName}: ${e.message}")
                 tlsClient = null
+            } finally {
+                connected.countDown()
             }
         }, "ClipboardTlsConnect")
         connectThread!!.isDaemon = true
         connectThread!!.start()
+        // Wait up to 5 s for the TLS handshake to complete before sending.
+        if (!connected.await(5, TimeUnit.SECONDS)) {
+            Log.w(TAG, "ClipboardSender: connect timeout")
+            tlsClient?.close()
+            tlsClient = null
+        }
     }
 
     fun disconnect() {
@@ -297,12 +312,16 @@ class ClipboardSender(private val context: Context) {
         val (sync, chunks) = buildTransfer(clipId, origin, formats, primaryData!!, primaryMime)
 
         // Send via standalone TLS connection (works with or without screen sharing).
-        sendRaw(sync, chunks)
-        Log.i(TAG, "Clipboard sent clip_id=$clipId origin=$origin chunks=${chunks.size}")
+        val sent = sendRaw(sync, chunks)
+        if (sent) {
+            Log.i(TAG, "Clipboard sent clip_id=$clipId origin=$origin chunks=${chunks.size}")
+        } else {
+            Log.w(TAG, "Clipboard not sent: no TLS connection to Mac")
+        }
     }
 
-    private fun sendRaw(sync: ClipboardSync, chunks: List<ClipboardChunk>) {
-        val client = tlsClient ?: return
+    private fun sendRaw(sync: ClipboardSync, chunks: List<ClipboardChunk>): Boolean {
+        val client = tlsClient ?: return false
         val payload = org.json.JSONObject()
             .put("type", sync.type)
             .put("version", sync.version)
@@ -336,6 +355,7 @@ class ClipboardSender(private val context: Context) {
                 .put("sha256", chunk.sha256)
             client.sendText(chunkPayload.toString())
         }
+        return true
     }
 
     private fun buildTransfer(
