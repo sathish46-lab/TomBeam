@@ -210,7 +210,6 @@ final class MirroringSessionHandler {
         receiver?.stopAndWait()
         receiver = nil
         videoSink = nil
-        stopClipboardPoller()
         hasReceivedFrame = false
         resetFrameTimestamp()
         if connectionMode != .none { connectionMode = .none }
@@ -228,6 +227,7 @@ final class MirroringSessionHandler {
     /// `peerFingerprint` comes from the authenticated signaling TLS handshake.
     func handleSignalingMessage(_ text: String, from peerFingerprint: String, remoteHost: String? = nil) {
         DispatchQueue.main.async { [weak self] in
+            self?.pairedPeerFingerprint = peerFingerprint
             self?.processSignalingMessage(text, peerFingerprint: peerFingerprint, remoteHost: remoteHost)
         }
     }

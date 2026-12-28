@@ -3,6 +3,7 @@ package com.mirroring.android.screen.session
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import com.mirroring.android.network.ClipboardChunk
 import com.mirroring.android.network.ClipboardFormat
@@ -15,16 +16,17 @@ import kotlin.text.toByteArray
 class ClipboardSender(private val context: Context) {
     companion object {
         private const val TAG = "ClipboardSender"
+        private const val PREFS_NAME = "com.mirroring.android.prefs"
+        private const val KEY_CLIPBOARD_ENABLED = "clipboard_enabled"
         private const val maxInlineBytes = 262_144L // 256 KB
         private const val chunkSize = 65_536L // 64 KB
     }
 
-    var isEnabled: Boolean = false
-        private set
+    private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun setEnabled(enabled: Boolean) {
-        isEnabled = enabled
-    }
+    /// True when the user has enabled clipboard sync in Settings.
+    val isEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CLIPBOARD_ENABLED, false)
 
     /// Call from Activity.onWindowFocusChanged when hasFocus == true.
     fun onWindowFocusChanged(hasFocus: Boolean) {

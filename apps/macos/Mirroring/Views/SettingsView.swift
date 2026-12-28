@@ -4,7 +4,9 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage("appearance") private var appearanceRaw = Appearance.system.rawValue
     @State private var screenRecordingAllowed = CGPreflightScreenCaptureAccess()
+    @AppStorage("clipboard_enabled") private var clipboardEnabled = false
     @EnvironmentObject private var pairingViewModel: PairingViewModel
+    @Environment(MirroringSessionHandler.self) private var sessionHandler
     @Environment(\.palette) private var palette
 
     private var appVersion: String {
@@ -42,6 +44,16 @@ struct SettingsView: View {
                         .foregroundStyle(palette.textSecondary)
                 }
                 Text("macOS asks for Screen Recording access when sharing starts, and Local Network access the first time Mirroring looks for a phone.")
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
+            }
+
+            Section("Clipboard sync") {
+                Toggle("Sync clipboard with phone", isOn: $clipboardEnabled)
+                    .onChange(of: clipboardEnabled) { _, newValue in
+                        sessionHandler.setClipboardEnabled(newValue)
+                    }
+                Text("When on, copying on your Mac sends to the paired phone, and vice versa. Requires both apps to be open and paired.")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
             }
