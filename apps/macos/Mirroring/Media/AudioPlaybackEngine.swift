@@ -111,8 +111,8 @@ final class AudioPlaybackEngine {
 
     private func stopOnQueue() {
         guard !stopped else { return }
-        stopped = true
         teardownAudio()
+        stopped = true
         os_log("AudioPlaybackEngine: stopped", log: Self.log, type: .info)
     }
 
@@ -120,6 +120,9 @@ final class AudioPlaybackEngine {
         if let configObserver {
             NotificationCenter.default.removeObserver(configObserver)
             self.configObserver = nil
+        }
+        if let player, let engine {
+            engine.disconnectNodeInput(player)
         }
         player?.stop()
         engine?.stop()
@@ -129,10 +132,12 @@ final class AudioPlaybackEngine {
         compressedFormat = nil
         pcmFormat = nil
         setEngineRunning(false)
+        stopped = false
     }
 
     private func configure(_ bytes: [UInt8]) {
-        guard !stopped else { return }
+        guard !bytes.isEmpty else { return }
+        stopped = false
         if configBytes == bytes, converter != nil, engineRunning, engine?.isRunning == true {
             return
         }
