@@ -12,6 +12,8 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -23,6 +25,10 @@ import com.mirroring.android.domain.sha256Hex
 private const val FRAME_READ_TIMEOUT_MS = 10_000
 private const val TLS_CONNECT_TIMEOUT_MS = 10_000
 private const val MAX_MESSAGE_BYTES = 2 * 1024 * 1024
+
+/// WebSocket keepalive: send a ping every 30 s, expect a pong within 60 s.
+private const val KEEPALIVE_PING_INTERVAL_MS = 30_000
+private const val KEEPALIVE_PONG_TIMEOUT_MS = 60_000
 
 class PinTrustManager(private val pinnedFingerprintSha256: String?) : X509TrustManager {
     /** Fingerprint of the leaf certificate presented by the server, if the handshake ran. */
@@ -62,6 +68,10 @@ class PinnedTlsClient private constructor(
     private var receiveExecutor: ExecutorService? = null
     @Volatile private var receiveRunning = false
     private var trustManager: PinTrustManager? = null
+
+    /// WebSocket keepalive state.
+    private var keepAliveExecutor: ScheduledExecutorService? = null
+    @Volatile private var lastPongTime: Long = 0
 
     /** Fingerprint of the server certificate seen during [connect], if handshake succeeded. */
     val observedServerFingerprint: String?
@@ -121,17 +131,34 @@ class PinnedTlsClient private constructor(
 
     fun receiveText(): String? {
         val inputStream = input ?: return null
-        return readWebSocketTextFrame(inputStream)
+        while (true) {
+            val frame = readWebSocketFrame(inputStream) ?: return null
+            when (frame.opcode) {
+                0x1 -> return String(frame.payload, java.nio.charset.StandardCharsets.UTF_8)
+                0x9 -> sendPong(frame.payload) // ping -> pong
+                0xA -> lastPongTime = System.currentTimeMillis() // pong
+                0x8 -> return null // close
+                else -> throw IOException("unexpected opcode ${frame.opcode}")
+            }
+        }
     }
 
     internal fun readWebSocketTextFrame(inputStream: InputStream): String? {
+        val frame = readWebSocketFrame(inputStream) ?: return null
+        if (frame.opcode != 0x1) throw IOException("expected text frame, got op=${frame.opcode}")
+        return String(frame.payload, java.nio.charset.StandardCharsets.UTF_8)
+    }
+
+    internal data class WebSocketFrame(val opcode: Int, val payload: ByteArray)
+
+    internal fun readWebSocketFrame(inputStream: InputStream): WebSocketFrame? {
         val b0 = readByte(inputStream)
         if (b0 == -1) return null
         val b1 = readByte(inputStream)
         if (b1 == -1) return null
         val fin = (b0 and 0x80) != 0
         val opcode = b0 and 0x0F
-        if (!fin || opcode != 0x1) throw IOException("expected final text frame, got op=$opcode fin=$fin")
+        if (!fin) throw IOException("expected final frame, got fin=$fin opcode=$opcode")
         val masked = (b1 and 0x80) != 0
         var length = b1 and 0x7F
         var extra = 0
@@ -154,7 +181,7 @@ class PinnedTlsClient private constructor(
         val unmasked = if (masked) {
             ByteArray(length) { i -> (payload[i].toInt() xor (maskKey!![i % 4].toInt())).toByte() }
         } else payload
-        return String(unmasked, java.nio.charset.StandardCharsets.UTF_8)
+        return WebSocketFrame(opcode, unmasked)
     }
 
     fun setReceiveCallback(callback: (String) -> Unit) {
@@ -168,6 +195,7 @@ class PinnedTlsClient private constructor(
     fun startReceiving() {
         if (receiveRunning) return
         receiveRunning = true
+        lastPongTime = System.currentTimeMillis()
         receiveExecutor = Executors.newSingleThreadExecutor()
         receiveExecutor!!.submit {
             try {
@@ -180,18 +208,59 @@ class PinnedTlsClient private constructor(
             } finally {
                 val unexpected = receiveRunning
                 receiveRunning = false
+                stopKeepAlive()
                 if (unexpected) closedCallback?.invoke()
             }
         }
+        startKeepAlive()
     }
 
     fun stopReceiving() {
         receiveRunning = false
         receiveExecutor?.shutdownNow()
         receiveExecutor = null
+        stopKeepAlive()
+    }
+
+    /// Sends a WebSocket ping frame to keep the connection alive.
+    fun sendPing() {
+        val payload = ByteArray(0)
+        sendFrame(opcode = 0x9, payload = payload, mask = true)
+    }
+
+    /// Sends a WebSocket pong frame in reply to a ping.
+    private fun sendPong(payload: ByteArray) {
+        sendFrame(opcode = 0xA, payload = payload, mask = false)
+    }
+
+    /// Starts the keepalive scheduler: sends a ping every interval, closes if no pong.
+    private fun startKeepAlive() {
+        stopKeepAlive()
+        keepAliveExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "TlsKeepAlive").apply { isDaemon = true }
+        }
+        keepAliveExecutor!!.scheduleAtFixedRate({
+            try {
+                val now = System.currentTimeMillis()
+                if (now - lastPongTime > KEEPALIVE_PONG_TIMEOUT_MS.toLong()) {
+                    android.util.Log.w("PinnedTlsClient", "keepalive pong timeout, closing")
+                    close()
+                    return@scheduleAtFixedRate
+                }
+                sendPing()
+            } catch (e: Exception) {
+                android.util.Log.w("PinnedTlsClient", "keepalive ping failed: ${e.message}")
+            }
+        }, KEEPALIVE_PING_INTERVAL_MS.toLong(), KEEPALIVE_PING_INTERVAL_MS.toLong(), TimeUnit.MILLISECONDS)
+    }
+
+    private fun stopKeepAlive() {
+        keepAliveExecutor?.shutdownNow()
+        keepAliveExecutor = null
     }
 
     fun close() {
+        stopKeepAlive()
         try { input?.close() } catch (_: Exception) {}
         try { output?.close() } catch (_: Exception) {}
         try { socket?.close() } catch (_: Exception) {}
@@ -239,15 +308,28 @@ class PinnedTlsClient private constructor(
         return buf
     }
 
-    private fun encodeTextFrame(payload: ByteArray, maskKey: ByteArray): ByteArray {
+    @Synchronized
+    private fun sendFrame(opcode: Int, payload: ByteArray, mask: Boolean) {
+        val out = output ?: throw IOException("not connected")
+        if (payload.size > MAX_MESSAGE_BYTES) throw IOException("message too large")
+        val maskKey = if (mask) ByteArray(4).apply { SecureRandom().nextBytes(this) } else null
+        val masked = if (mask) {
+            ByteArray(payload.size) { i -> (payload[i].toInt() xor (maskKey!![i % 4].toInt())).toByte() }
+        } else payload
+        out.write(encodeFrame(masked, maskKey, opcode))
+        out.flush()
+    }
+
+    private fun encodeFrame(payload: ByteArray, maskKey: ByteArray?, opcode: Int): ByteArray {
         val len = payload.size
+        val hasMask = maskKey != null
         val lenBytes = when {
-            len < 126 -> byteArrayOf((0x80 or len).toByte())
+            len < 126 -> byteArrayOf((len or (if (hasMask) 0x80 else 0)).toByte())
             len <= 0xFFFF -> {
                 val b = ByteArray(2)
                 b[0] = (len ushr 8 and 0xFF).toByte()
                 b[1] = (len and 0xFF).toByte()
-                byteArrayOf((0x80 or 126).toByte()) + b
+                byteArrayOf((126 or (if (hasMask) 0x80 else 0)).toByte()) + b
             }
             else -> {
                 val b = ByteArray(8)
@@ -256,11 +338,18 @@ class PinnedTlsClient private constructor(
                     b[idx] = (v and 0xFF).toByte()
                     v = v ushr 8
                 }
-                byteArrayOf((0x80 or 127).toByte()) + b
+                byteArrayOf((127 or (if (hasMask) 0x80 else 0)).toByte()) + b
             }
         }
-        return byteArrayOf((0x80 or 0x1).toByte()) + lenBytes + maskKey + payload
+        val maskPart = if (hasMask) maskKey!! else ByteArray(0)
+        val payloadPart = if (hasMask) {
+            ByteArray(len) { i -> (payload[i].toInt() xor (maskKey[i % 4].toInt())).toByte() }
+        } else payload
+        return byteArrayOf((0x80 or opcode).toByte()) + lenBytes + maskPart + payloadPart
     }
+
+    private fun encodeTextFrame(payload: ByteArray, maskKey: ByteArray): ByteArray =
+        encodeFrame(payload, maskKey, 0x1)
 
     companion object {
         fun create(pinnedFingerprintSha256: String?): PinnedTlsClient =

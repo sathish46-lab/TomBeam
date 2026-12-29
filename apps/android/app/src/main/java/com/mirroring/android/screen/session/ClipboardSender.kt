@@ -51,6 +51,9 @@ class ClipboardSender(private val context: Context) {
     @Volatile private var lastRemoteClipHash: String? = null
     private val clipboardTransfers = Collections.synchronizedMap(HashMap<String, ClipboardTransferState>())
 
+    /// Clipboard payloads awaiting delivery after a reconnect. Keyed by clip_id.
+    private val pendingClipboard = Collections.synchronizedMap(HashMap<String, Pair<ClipboardSync, List<ClipboardChunk>>>())
+
     /// Main-looper handler for posting UI-thread results (clipboard write, errors).
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -120,6 +123,8 @@ class ClipboardSender(private val context: Context) {
             tlsClient!!.startReceiving()
             connected = true
             Log.i(TAG, "ClipboardSender: connected to ${device.host}:${device.port}")
+            // Resend any clipboard payloads that were queued while disconnected.
+            flushPending()
         } catch (e: Exception) {
             Log.e(TAG, "ClipboardSender: connect failed: ${e.javaClass.simpleName}: ${e.message}")
             tlsClient?.close()
@@ -319,7 +324,9 @@ class ClipboardSender(private val context: Context) {
                         "${context.packageName}.fileprovider",
                         file
                     )
-                    ClipData.newRawUri("mirroring", uri)
+                    val description = ClipDescription("mirroring", arrayOf("image/png"))
+                    val item = ClipData.Item(uri)
+                    ClipData(description, item)
                 } else {
                     ClipData.newPlainText("mirroring", "")
                 }
@@ -327,6 +334,33 @@ class ClipboardSender(private val context: Context) {
             else -> ClipData.newPlainText("mirroring", "")
         }
         cm.setPrimaryClip(clipData)
+    }
+
+    /// Sends pre-built clipboard formats (e.g. from the share sheet) to the Mac.
+    /// Runs on the background executor. Callers must ensure sensitivity was already checked.
+    fun sendFormats(formats: List<ClipboardFormat>) {
+        if (!isSendEnabled) {
+            Log.w(TAG, "sendFormats: send disabled")
+            return
+        }
+        if (formats.isEmpty()) return
+        executor.execute {
+            ensureConnected()
+            if (connected) {
+                val clipId = UUID.randomUUID().toString().lowercase()
+                val origin = "android"
+                val deviceId = CertificateStore.deviceFingerprintHex(context).take(32)
+                val (sync, chunks) = ClipboardTransferBuilder.build(clipId, origin, deviceId, formats)
+                val sent = sendRaw(sync, chunks)
+                if (sent) {
+                    Log.i(TAG, "ClipboardSender: sendFormats clip_id=$clipId formats=${sync.formats.size} chunks=${chunks.size}")
+                } else {
+                    Log.w(TAG, "ClipboardSender: sendFormats not sent: no TLS connection")
+                }
+            } else {
+                Log.w(TAG, "ClipboardSender: no TLS connection to Mac for sendFormats")
+            }
+        }
     }
 
     private fun sendCurrentClip() {
@@ -431,6 +465,8 @@ class ClipboardSender(private val context: Context) {
 
     private fun sendRaw(sync: ClipboardSync, chunks: List<ClipboardChunk>): Boolean {
         val client = tlsClient ?: return false
+        // Queue for resend before attempting delivery.
+        pendingClipboard[sync.clipId] = Pair(sync, chunks)
         try {
             val payload = org.json.JSONObject()
                 .put("type", sync.type)
@@ -465,6 +501,7 @@ class ClipboardSender(private val context: Context) {
                     .put("sha256", chunk.sha256)
                 client.sendText(chunkPayload.toString())
             }
+            pendingClipboard.remove(sync.clipId)
             return true
         } catch (e: Exception) {
             Log.w(TAG, "Clipboard send failed: ${e.javaClass.simpleName}: ${e.message}")
@@ -472,6 +509,19 @@ class ClipboardSender(private val context: Context) {
             tlsClient = null
             try { client.close() } catch (_: Exception) {}
             return false
+        }
+    }
+
+    /// Resends all clipboard payloads queued while disconnected. Called after reconnect.
+    private fun flushPending() {
+        if (pendingClipboard.isEmpty()) return
+        Log.i(TAG, "ClipboardSender: resending ${pendingClipboard.size} pending clipboard item(s)")
+        val toSend = pendingClipboard.toMap()
+        pendingClipboard.clear()
+        for ((clipId, pair) in toSend) {
+            val (sync, chunks) = pair
+            Log.i(TAG, "ClipboardSender: resending clip_id=$clipId formats=${sync.formats.size} chunks=${chunks.size}")
+            sendRaw(sync, chunks)
         }
     }
 

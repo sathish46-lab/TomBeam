@@ -1,6 +1,8 @@
 package com.mirroring.android.network
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -8,10 +10,9 @@ import java.nio.charset.StandardCharsets
 
 class PinnedTlsClientFrameTest {
 
-    private fun buildUnmaskedTextFrame(text: String): ByteArray {
-        val payload = text.toByteArray(StandardCharsets.UTF_8)
+    private fun buildUnmaskedFrame(opcode: Int, payload: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
-        out.write(0x81) // FIN=1, opcode=1 (text)
+        out.write(0x80 or opcode) // FIN=1, opcode
         when {
             payload.size <= 125 -> out.write(payload.size)
             payload.size <= 65535 -> {
@@ -25,9 +26,24 @@ class PinnedTlsClientFrameTest {
         return out.toByteArray()
     }
 
+    private fun buildUnmaskedTextFrame(text: String): ByteArray {
+        return buildUnmaskedFrame(0x1, text.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private fun buildUnmaskedPingFrame(payload: ByteArray): ByteArray {
+        return buildUnmaskedFrame(0x9, payload)
+    }
+
+    private fun buildUnmaskedPongFrame(payload: ByteArray): ByteArray {
+        return buildUnmaskedFrame(0xA, payload)
+    }
+
+    private fun buildUnmaskedCloseFrame(): ByteArray {
+        return buildUnmaskedFrame(0x8, ByteArray(0))
+    }
+
     @Test
     fun `decodes 16-bit extended length text frame when low byte has high bit set`() {
-        // 444 bytes = 0x01BC: low byte 0xBC has bit 7 set (negative as signed Byte)
         val payload = "a".repeat(444)
         val frame = buildUnmaskedTextFrame(payload)
         val client = PinnedTlsClient.create(null)
@@ -39,7 +55,6 @@ class PinnedTlsClientFrameTest {
 
     @Test
     fun `decodes 16-bit extended length text frame at 200 bytes`() {
-        // 200 bytes = 0x00C8: low byte 0xC8 has bit 7 set
         val payload = "b".repeat(200)
         val frame = buildUnmaskedTextFrame(payload)
         val client = PinnedTlsClient.create(null)
@@ -47,5 +62,57 @@ class PinnedTlsClientFrameTest {
         val decoded = client.readWebSocketTextFrame(ByteArrayInputStream(frame))
 
         assertEquals(payload, decoded)
+    }
+
+    @Test
+    fun `decodes ping frame with correct opcode`() {
+        val payload = ByteArray(16) { it.toByte() }
+        val frame = buildUnmaskedPingFrame(payload)
+        val client = PinnedTlsClient.create(null)
+
+        val decoded = client.readWebSocketFrame(ByteArrayInputStream(frame))
+
+        assertNotNull(decoded)
+        assertEquals(0x9, decoded!!.opcode)
+        assertEquals(payload.contentToString(), decoded.payload.contentToString())
+    }
+
+    @Test
+    fun `decodes pong frame with correct opcode`() {
+        val payload = ByteArray(8) { (it * 2).toByte() }
+        val frame = buildUnmaskedPongFrame(payload)
+        val client = PinnedTlsClient.create(null)
+
+        val decoded = client.readWebSocketFrame(ByteArrayInputStream(frame))
+
+        assertNotNull(decoded)
+        assertEquals(0xA, decoded!!.opcode)
+        assertEquals(payload.contentToString(), decoded.payload.contentToString())
+    }
+
+    @Test
+    fun `decodes close frame with correct opcode`() {
+        val frame = buildUnmaskedCloseFrame()
+        val client = PinnedTlsClient.create(null)
+
+        val decoded = client.readWebSocketFrame(ByteArrayInputStream(frame))
+
+        assertNotNull(decoded)
+        assertEquals(0x8, decoded!!.opcode)
+        assertEquals(0, decoded.payload.size)
+    }
+
+    @Test
+    fun `readWebSocketTextFrame rejects non-text opcode`() {
+        val frame = buildUnmaskedPingFrame(ByteArray(4))
+        val client = PinnedTlsClient.create(null)
+
+        var thrown: Throwable? = null
+        try {
+            client.readWebSocketTextFrame(ByteArrayInputStream(frame))
+        } catch (e: Throwable) {
+            thrown = e
+        }
+        assertNotNull(thrown)
     }
 }

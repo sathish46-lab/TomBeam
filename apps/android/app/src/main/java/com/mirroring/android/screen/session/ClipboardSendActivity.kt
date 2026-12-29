@@ -5,14 +5,11 @@ import android.content.ClipData
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
-import com.mirroring.android.network.ClipboardChunk
 import com.mirroring.android.network.ClipboardFormat
-import com.mirroring.android.network.ClipboardSync
-import java.util.UUID
 
-/// Transparent activity launched from the share sheet. Reads the clip (or the
-/// shared text/image intent) and sends it to the Mac via the clipboard sync
-/// protocol, then finishes.
+/// Transparent activity launched from the share sheet. Reads the shared
+/// content from the Intent and sends it to the Mac via ClipboardSender,
+/// then finishes.
 class ClipboardSendActivity : Activity() {
     companion object {
         private const val TAG = "ClipboardSendActivity"
@@ -37,15 +34,17 @@ class ClipboardSendActivity : Activity() {
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         val html = intent.getStringExtra(Intent.EXTRA_HTML_TEXT)
         val formats = mutableListOf<ClipboardFormat>()
+
         if (clip != null && clip.itemCount > 0 && clip.description.hasMimeType("image/png")) {
             val item = clip.getItemAt(0)
             if (clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) != true) {
                 item.uri?.let { uri ->
                     try {
                         contentResolver.openInputStream(uri)?.use { input ->
-                            val data = ClipboardPayloadPolicy.readLimited(input, ClipboardTransferLimits.maxImageBytes)
-                            if (data.size <= ClipboardTransferLimits.maxImageBytes) {
-                                formats.add(ClipboardPayloadPolicy.format("image/png", data))
+                            val data = ClipboardPayloadPolicy.readLimited(input, 10_485_760)
+                            if (data.size <= 10_485_760) {
+                                val mime = contentResolver.getType(uri)?.lowercase() ?: "image/png"
+                                formats.add(ClipboardPayloadPolicy.format(mime, data))
                             }
                         }
                     } catch (e: Exception) {
@@ -59,29 +58,21 @@ class ClipboardSendActivity : Activity() {
             if (!sensitive) {
                 item.text?.toString()?.takeIf { it.isNotEmpty() }?.let { value ->
                     val data = value.toByteArray(Charsets.UTF_8)
-                    if (data.size <= ClipboardTransferLimits.maxTextBytes) {
-                        formats.add(ClipboardPayloadPolicy.format("text/plain", data))
-                    }
+                    formats.add(ClipboardPayloadPolicy.format("text/plain", data))
                 }
                 item.htmlText?.toString()?.takeIf { it.isNotEmpty() }?.let { value ->
                     val data = value.toByteArray(Charsets.UTF_8)
-                    if (data.size <= ClipboardTransferLimits.maxTextBytes) {
-                        formats.add(ClipboardPayloadPolicy.format("text/html", data))
-                    }
+                    formats.add(ClipboardPayloadPolicy.format("text/html", data))
                 }
             }
         } else {
             text?.takeIf { it.isNotEmpty() }?.let { value ->
                 val data = value.toByteArray(Charsets.UTF_8)
-                if (data.size <= ClipboardTransferLimits.maxTextBytes) {
-                    formats.add(ClipboardPayloadPolicy.format("text/plain", data))
-                }
+                formats.add(ClipboardPayloadPolicy.format("text/plain", data))
             }
             html?.takeIf { it.isNotEmpty() }?.let { value ->
                 val data = value.toByteArray(Charsets.UTF_8)
-                if (data.size <= ClipboardTransferLimits.maxTextBytes) {
-                    formats.add(ClipboardPayloadPolicy.format("text/html", data))
-                }
+                formats.add(ClipboardPayloadPolicy.format("text/html", data))
             }
         }
         if (formats.isEmpty()) {
@@ -89,10 +80,7 @@ class ClipboardSendActivity : Activity() {
             return
         }
 
-        val clipId = UUID.randomUUID().toString().lowercase()
-        val origin = "android"
-        val (sync, chunks) = ClipboardTransferBuilder.build(clipId, origin, "", formats)
-        ShareSession.sendClipboard(sync, chunks)
-        Log.i(TAG, "Share-sheet clipboard sent clip_id=$clipId origin=$origin formats=${sync.formats.size} chunks=${chunks.size}")
+        ClipboardSender(applicationContext).sendFormats(formats)
+        Log.i(TAG, "Share-sheet clipboard sent formats=${formats.size}")
     }
 }
