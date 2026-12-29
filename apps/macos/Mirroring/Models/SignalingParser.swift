@@ -225,7 +225,7 @@ struct ClipboardSync: Equatable {
     let clipId: String
     let origin: String
     let formats: [ClipboardFormat]
-    let totalChunks: Int
+    let chunkCounts: [Int]
 
     var jsonObject: [String: Any] {
         var dict: [String: Any] = [
@@ -235,7 +235,7 @@ struct ClipboardSync: Equatable {
             "clip_id": clipId,
             "origin": origin,
             "formats": formats.map { $0.jsonObject },
-            "total_chunks": totalChunks,
+            "chunk_counts": chunkCounts,
         ]
         if let sessionId = sessionId {
             dict["session_id"] = sessionId
@@ -302,6 +302,8 @@ enum SignalingParser {
     private static let clipboardMaxTextBytes = 1_048_576   // 1 MB
     private static let clipboardMaxImageBytes = 10_485_760 // 10 MB
     private static let clipboardInlineMaxBytes = 262_144   // 256 KB
+    private static let clipboardChunkBytes = 65_536        // 64 KB
+    private static let clipboardMaxFormats = 3
 
     /// Parse a raw JSON text message into a typed signaling message.
     static func parse(_ text: String) throws -> SignalingMessage {
@@ -521,31 +523,33 @@ enum SignalingParser {
     }
 
     private static func parseClipboardSync(_ json: [String: Any]) throws -> SignalingMessage {
-        try rejectExtra(json, allowed: Set(["type", "version", "device_id", "session_id", "clip_id", "origin", "formats", "total_chunks"]))
+        try rejectExtra(json, allowed: Set(["type", "version", "device_id", "session_id", "clip_id", "origin", "formats", "chunk_counts"]))
         let clipId = try string(json, "clip_id")
         guard matches(clipId, "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$") else {
             throw SignalingError.invalidField("clip_id")
         }
         let origin = try enumString(json, "origin", allowed: ["android", "macos"])
         guard let formatsArray = json["formats"] as? [[String: Any]],
-              !formatsArray.isEmpty, formatsArray.count <= 4 else {
+              !formatsArray.isEmpty, formatsArray.count <= clipboardMaxFormats else {
             throw SignalingError.invalidField("formats")
         }
         var formats: [ClipboardFormat] = []
-        var primarySeen = false
-        for (i, fmt) in formatsArray.enumerated() {
+        var seenMimes = Set<String>()
+        for fmt in formatsArray {
             try rejectExtra(fmt, allowed: Set(["mime", "size", "sha256", "data"]))
             let mime = try string(fmt, "mime")
-            guard clipboardMimes.contains(mime) else { throw SignalingError.invalidField("mime") }
-            if i == 0 { primarySeen = true }
+            guard clipboardMimes.contains(mime), seenMimes.insert(mime).inserted else {
+                throw SignalingError.invalidField("mime")
+            }
             let size = try intInRange(fmt, "size", 0...clipboardMaxImageBytes)
             let mimeCap = (mime == "image/png") ? clipboardMaxImageBytes : clipboardMaxTextBytes
             guard size <= mimeCap else { throw SignalingError.invalidField("size") }
             let sha256 = try string(fmt, "sha256")
             guard matches(sha256, "^[0-9a-f]{64}$") else { throw SignalingError.invalidField("sha256") }
             var data: Data? = nil
-            if let dataStr = fmt["data"] as? String {
-                guard size <= clipboardInlineMaxBytes else {
+            if fmt["data"] != nil {
+                let dataStr = try string(fmt, "data")
+                guard mime != "image/png", size <= clipboardInlineMaxBytes else {
                     throw SignalingError.invalidField("data")
                 }
                 data = Data(base64Encoded: dataStr)
@@ -555,8 +559,25 @@ enum SignalingParser {
             }
             formats.append(ClipboardFormat(mime: mime, size: size, sha256: sha256, data: data))
         }
-        guard primarySeen else { throw SignalingError.invalidField("formats") }
-        let totalChunks = try intInRange(json, "total_chunks", 0...10000)
+        let chunkCounts = try intArray(json, "chunk_counts",
+                                       count: formats.count, range: 0...10_000)
+        var totalChunks = 0
+        for (i, fmt) in formats.enumerated() {
+            if fmt.data != nil {
+                guard chunkCounts[i] == 0 else {
+                    throw SignalingError.invalidField("chunk_counts")
+                }
+            } else {
+                guard fmt.size > 0,
+                      chunkCounts[i] == expectedChunkCount(size: fmt.size) else {
+                    throw SignalingError.invalidField("chunk_counts")
+                }
+                totalChunks += chunkCounts[i]
+            }
+        }
+        guard totalChunks <= 10_000 else {
+            throw SignalingError.invalidField("chunk_counts")
+        }
         let sessionId = try? optionalString(json, "session_id")
         return .clipboardSync(ClipboardSync(
             version: version,
@@ -565,8 +586,13 @@ enum SignalingParser {
             clipId: clipId,
             origin: origin,
             formats: formats,
-            totalChunks: totalChunks
+            chunkCounts: chunkCounts
         ))
+    }
+
+    private static func expectedChunkCount(size: Int) -> Int {
+        guard size > 0 else { return 0 }
+        return (size + clipboardChunkBytes - 1) / clipboardChunkBytes
     }
 
     private static func parseClipboardChunk(_ json: [String: Any]) throws -> SignalingMessage {
@@ -575,13 +601,13 @@ enum SignalingParser {
         guard matches(clipId, "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$") else {
             throw SignalingError.invalidField("clip_id")
         }
-        let formatIndex = try intInRange(json, "format_index", 0...3)
+        let formatIndex = try intInRange(json, "format_index", 0...(clipboardMaxFormats - 1))
         let index = try intInRange(json, "index", 0...9999)
         let total = try intInRange(json, "total", 1...10000)
         guard index < total else { throw SignalingError.invalidField("index") }
         let dataStr = try string(json, "data")
         let data = Data(base64Encoded: dataStr)
-        guard let data = data, !data.isEmpty, data.count <= 65_536 else {
+        guard let data = data, !data.isEmpty, data.count <= clipboardChunkBytes else {
             throw SignalingError.invalidField("data")
         }
         let sha256 = try string(json, "sha256")
@@ -672,6 +698,20 @@ enum SignalingParser {
         guard let value = int(raw) else { throw SignalingError.wrongFieldType(key) }
         guard range.contains(value) else { throw SignalingError.invalidField(key) }
         return value
+    }
+
+    private static func intArray(_ json: [String: Any], _ key: String,
+                                 count: Int, range: ClosedRange<Int>) throws -> [Int] {
+        guard let raw = json[key] else { throw SignalingError.missingField(key) }
+        guard let array = raw as? [Any] else { throw SignalingError.wrongFieldType(key) }
+        guard array.count == count else { throw SignalingError.invalidField(key) }
+        var values: [Int] = []
+        for item in array {
+            guard let value = int(item) else { throw SignalingError.wrongFieldType(key) }
+            guard range.contains(value) else { throw SignalingError.invalidField(key) }
+            values.append(value)
+        }
+        return values
     }
 
     private static func int(_ raw: Any?) -> Int? {

@@ -22,6 +22,7 @@ import com.mirroring.android.domain.sha256Hex
 
 private const val FRAME_READ_TIMEOUT_MS = 10_000
 private const val TLS_CONNECT_TIMEOUT_MS = 10_000
+private const val MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 
 class PinTrustManager(private val pinnedFingerprintSha256: String?) : X509TrustManager {
     /** Fingerprint of the leaf certificate presented by the server, if the handshake ran. */
@@ -97,6 +98,9 @@ class PinnedTlsClient private constructor(
         if (!response.contains(" 101 ")) {
             throw IOException("WebSocket handshake failed: $response")
         }
+        // Keepalive/control traffic may be idle for longer than the handshake
+        // timeout; blocking reads are unblocked by close().
+        raw.soTimeout = 0
         socket = raw
     }
 
@@ -104,6 +108,7 @@ class PinnedTlsClient private constructor(
     fun sendText(text: String) {
         val out = output ?: throw IOException("not connected")
         val payload = text.toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+        if (payload.size > MAX_MESSAGE_BYTES) throw IOException("message too large")
         val maskKey = ByteArray(4)
         SecureRandom().nextBytes(maskKey)
         val masked = ByteArray(payload.size)
@@ -143,6 +148,7 @@ class PinnedTlsClient private constructor(
                 v.toInt()
             }
         }
+        if (length > MAX_MESSAGE_BYTES) throw IOException("frame too large")
         val maskKey = if (masked) readFully(inputStream, 4) else null
         val payload = readFully(inputStream, length)
         val unmasked = if (masked) {

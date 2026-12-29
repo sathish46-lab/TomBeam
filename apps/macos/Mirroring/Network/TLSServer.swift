@@ -108,7 +108,7 @@ final class TLSServer {
 
         let webSocket = NWProtocolWebSocket.Options()
         webSocket.autoReplyPing = true
-        webSocket.maximumMessageSize = 65_536
+        webSocket.maximumMessageSize = ClipboardLimits.maxMessageBytes
 
         let parameters = NWParameters(tls: tls)
         parameters.defaultProtocolStack.applicationProtocols.insert(webSocket, at: 0)

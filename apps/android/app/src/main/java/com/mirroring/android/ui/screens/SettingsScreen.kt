@@ -56,8 +56,10 @@ fun SettingsScreen(
     onTransportModeChange: (TransportMode) -> Unit = {},
     pairedDevices: Map<String, PairedDevice> = emptyMap(),
     onUnpair: ((String) -> Unit)? = null,
-    clipboardEnabled: Boolean = false,
-    onClipboardEnabledChange: (Boolean) -> Unit = {},
+    clipboardSendEnabled: Boolean = false,
+    onClipboardSendEnabledChange: (Boolean) -> Unit = {},
+    clipboardReceiveEnabled: Boolean = false,
+    onClipboardReceiveEnabledChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
@@ -117,12 +119,12 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { onClipboardEnabledChange(!clipboardEnabled) },
+                        modifier = Modifier.fillMaxWidth().clickable { onClipboardSendEnabledChange(!clipboardSendEnabled) },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(
-                            checked = clipboardEnabled,
-                            onCheckedChange = { onClipboardEnabledChange(it) },
+                            checked = clipboardSendEnabled,
+                            onCheckedChange = { onClipboardSendEnabledChange(it) },
                         )
                         Column {
                             Text(
@@ -136,7 +138,28 @@ fun SettingsScreen(
                                 color = palette.textSecondary,
                             )
                         }
-                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { onClipboardReceiveEnabledChange(!clipboardReceiveEnabled) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = clipboardReceiveEnabled,
+                            onCheckedChange = { onClipboardReceiveEnabledChange(it) },
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.settings_clipboard_receive_label),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = palette.text,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_clipboard_receive_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                            )
+                        }
                     }
                 }
             }

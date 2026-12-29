@@ -1,11 +1,15 @@
 package com.mirroring.android.screen.session
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.mirroring.android.domain.CertificateStore
 import com.mirroring.android.domain.PairingStore
 import com.mirroring.android.network.ClipboardChunk
 import com.mirroring.android.network.ClipboardFormat
@@ -16,47 +20,82 @@ import java.util.Collections
 import java.util.HashMap
 import java.util.HashSet
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.text.toByteArray
 
 /// Reads the clipboard when the app gains focus and sends it to the Mac.
-/// Maintains its own pinned-TLS WebSocket connection to the Mac's signaling
-/// port, so clipboard sync works without an active screen-sharing session.
+/// Maintains a single long-lived pinned-TLS WebSocket connection to the Mac's
+/// signaling port, so clipboard sync works without an active screen-sharing
+/// session. Sending and receiving have separate, default-off settings.
 class ClipboardSender(private val context: Context) {
     companion object {
         private const val TAG = "ClipboardSender"
-        private const val maxInlineBytes = 262_144L // 256 KB
-        private const val chunkSize = 65_536L // 64 KB
+        private const val KEY_SEND_ENABLED = "clipboard_send_enabled"
+        private const val KEY_RECEIVE_ENABLED = "clipboard_receive_enabled"
     }
 
-    private val store = PairingStore(context = context)
     private val prefs = context.getSharedPreferences("com.mirroring.android.prefs", Context.MODE_PRIVATE)
-    private val KEY_CLIPBOARD_ENABLED = "clipboard_enabled"
-    private var tlsClient: PinnedTlsClient? = null
-    private var connectThread: Thread? = null
+
+    /// Single long-lived serial executor for all TLS/network work. Never tied
+    /// to an Activity lifecycle.
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ClipboardTls").apply { isDaemon = true }
+    }
+
+    @Volatile private var tlsClient: PinnedTlsClient? = null
+    @Volatile private var connected = false
 
     /// Clipboard receive state (standalone, no ShareSession needed).
     private val seenClipIds = Collections.synchronizedSet(HashSet<String>())
-    private var lastRemoteClipHash: String? = null
+    @Volatile private var lastRemoteClipHash: String? = null
     private val clipboardTransfers = Collections.synchronizedMap(HashMap<String, ClipboardTransferState>())
 
-    /// True when the user has enabled clipboard sync in Settings.
+    /// Main-looper handler for posting UI-thread results (clipboard write, errors).
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /// True when this phone may send clipboard changes to the Mac.
+    val isSendEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SEND_ENABLED, false)
+
+    /// True when this phone may apply clipboard changes from the Mac.
+    val isReceiveEnabled: Boolean
+        get() = prefs.getBoolean(KEY_RECEIVE_ENABLED, false)
+
+    /// True when either direction is enabled, so the TLS connection is needed.
     val isEnabled: Boolean
-        get() = prefs.getBoolean(KEY_CLIPBOARD_ENABLED, false)
+        get() = isSendEnabled || isReceiveEnabled
 
     /// Call from Activity.onWindowFocusChanged when hasFocus == true.
     fun onWindowFocusChanged(hasFocus: Boolean) {
-        if (!hasFocus || !isEnabled) return
-        ensureConnected()
-        sendCurrentClip()
+        Log.i(TAG, "onWindowFocusChanged: hasFocus=$hasFocus, send=$isSendEnabled, receive=$isReceiveEnabled")
+        if (!hasFocus || !isEnabled) {
+            return
+        }
+        executor.execute {
+            ensureConnected()
+            if (isSendEnabled) sendCurrentClip()
+        }
+    }
+
+    /// Public method to trigger clipboard sync directly from MainActivity.onCreate.
+    fun syncClipboard() {
+        Log.i(TAG, "syncClipboard: send=$isSendEnabled, receive=$isReceiveEnabled")
+        if (!isEnabled) {
+            return
+        }
+        executor.execute {
+            ensureConnected()
+            if (isSendEnabled) sendCurrentClip()
+        }
     }
 
     /// Ensure a standalone TLS connection to the Mac's signaling port exists.
-    /// Blocks briefly (max 5 s) for the handshake to complete.
+    /// Runs on background executor. Reuses existing connection if open.
     private fun ensureConnected() {
-        if (tlsClient != null) return
-        val device = store.pairedDevicesSnapshot.values.firstOrNull()
+        if (connected && tlsClient != null) return
+        // Fresh store so a device paired in this process is visible immediately.
+        val device = PairingStore(context = context).pairedDevicesSnapshot.values.firstOrNull()
             ?: return
         if (device.host.isEmpty() || device.port == 0) {
             Log.w(TAG, "No Mac host/port stored for clipboard; pair again")
@@ -66,43 +105,38 @@ class ClipboardSender(private val context: Context) {
         Log.i(TAG, "ClipboardSender: connecting to ${device.host}:${device.port}")
         tlsClient = PinnedTlsClient.createWithClientCert(
             fingerprint.takeIf { it.isNotEmpty() },
-            com.mirroring.android.domain.CertificateStore.keyManagers(),
+            CertificateStore.keyManagers(),
         )
         tlsClient!!.setReceiveCallback { text ->
             handleIncomingClipboard(text)
         }
         tlsClient!!.setClosedCallback {
             Log.w(TAG, "ClipboardSender: TLS connection closed")
+            connected = false
             tlsClient = null
         }
-        val connected = CountDownLatch(1)
-        connectThread = Thread({
-            try {
-                tlsClient!!.connect(device.host, device.port)
-                tlsClient!!.startReceiving()
-                Log.i(TAG, "ClipboardSender: connected to ${device.host}:${device.port}")
-            } catch (e: Exception) {
-                Log.e(TAG, "ClipboardSender: connect failed: ${e.javaClass.simpleName}: ${e.message}")
-                tlsClient = null
-            } finally {
-                connected.countDown()
-            }
-        }, "ClipboardTlsConnect")
-        connectThread!!.isDaemon = true
-        connectThread!!.start()
-        // Wait up to 5 s for the TLS handshake to complete before sending.
-        if (!connected.await(5, TimeUnit.SECONDS)) {
-            Log.w(TAG, "ClipboardSender: connect timeout")
+        try {
+            tlsClient!!.connect(device.host, device.port)
+            tlsClient!!.startReceiving()
+            connected = true
+            Log.i(TAG, "ClipboardSender: connected to ${device.host}:${device.port}")
+        } catch (e: Exception) {
+            Log.e(TAG, "ClipboardSender: connect failed: ${e.javaClass.simpleName}: ${e.message}")
             tlsClient?.close()
             tlsClient = null
+            connected = false
+            mainHandler.post {
+                Log.w(TAG, "Clipboard: cannot reach Mac at ${device.host}:${device.port}")
+            }
         }
     }
 
     fun disconnect() {
-        connectThread?.interrupt()
-        connectThread = null
-        tlsClient?.close()
-        tlsClient = null
+        executor.execute {
+            connected = false
+            tlsClient?.close()
+            tlsClient = null
+        }
     }
 
     private fun handleIncomingClipboard(text: String) {
@@ -118,40 +152,69 @@ class ClipboardSender(private val context: Context) {
     }
 
     private fun onClipboardSync(sync: ClipboardSync) {
-        Log.i(TAG, "clipboard_sync received clip_id=${sync.clipId.substring(0, 8)} origin=${sync.origin} formats=${sync.formats.size}")
+        if (!isReceiveEnabled) {
+            Log.i(TAG, "clipboard_sync ignored: receive disabled")
+            return
+        }
+        Log.i(TAG, "clipboard_sync received clip_id=${sync.clipId.substring(0, 8)} origin=${sync.origin} formats=${sync.formats.size} chunks=${sync.chunkCounts.sum()}")
+        if (sync.chunkCounts.size != sync.formats.size) return
         if (seenClipIds.contains(sync.clipId)) return
         val primaryHash = sync.formats.firstOrNull()?.sha256
         if (primaryHash == lastRemoteClipHash) return
 
-        val chunksNeeded = HashMap<Int, MutableMap<Int, ByteArray>>()
-        val chunkHashes = HashMap<Int, MutableMap<Int, String>>()
-        val formatSizes = HashMap<Int, Int>()
-        val formatSha256 = HashMap<String, String>()
+        val received = HashMap<Int, MutableMap<Int, ByteArray>>()
         for (i in sync.formats.indices) {
-            val fmt = sync.formats[i]
-            formatSizes[i] = fmt.size
-            formatSha256[fmt.mime] = fmt.sha256
-            if (fmt.data != null) {
-                chunksNeeded[i] = HashMap()
-                chunksNeeded[i]!!.put(0, fmt.data)
-                chunkHashes[i] = HashMap()
-                chunkHashes[i]!!.put(0, fmt.sha256)
+            val inline = sync.formats[i].data
+            if (inline != null) {
+                received[i] = hashMapOf(0 to inline)
             }
         }
         clipboardTransfers[sync.clipId] = ClipboardTransferState(
             clipId = sync.clipId,
             formats = sync.formats,
-            total = sync.totalChunks,
-            receivedChunks = chunksNeeded,
-            chunkHashes = chunkHashes,
-            formatSizes = formatSizes,
-            formatSha256 = formatSha256,
+            chunkCounts = sync.chunkCounts,
+            receivedChunks = received,
         )
+        if (sync.chunkCounts.all { it == 0 }) {
+            finalizeInlineClipboard(sync.clipId)
+        }
+    }
+
+    private fun finalizeInlineClipboard(clipId: String) {
+        val transfer = clipboardTransfers[clipId] ?: return
+        val finalData = HashMap<Int, ByteArray>()
+        for (i in transfer.formats.indices) {
+            val inline = transfer.formats[i].data ?: return
+            if (sha256Hex(inline) != transfer.formats[i].sha256) {
+                Log.e(TAG, "clipboard inline hash mismatch clip_id=${clipId.substring(0, 8)}")
+                clipboardTransfers.remove(clipId)
+                return
+            }
+            finalData[i] = inline
+        }
+        val primaryData = finalData[0]
+        if (primaryData != null) {
+            lastRemoteClipHash = sha256Hex(primaryData)
+        }
+        applyClipboardToSystem(transfer.formats, finalData)
+        seenClipIds.add(clipId)
+        clipboardTransfers.remove(clipId)
+        Log.i(TAG, "clipboard applied clip_id=${clipId.substring(0, 8)} formats=${transfer.formats.size}")
     }
 
     private fun onClipboardChunk(chunk: ClipboardChunk) {
+        if (!isReceiveEnabled) return
         Log.d(TAG, "clipboard_chunk received clip_id=${chunk.clipId.substring(0, 8)} fmt=${chunk.formatIndex} idx=${chunk.index}/${chunk.total}")
         val transfer = clipboardTransfers[chunk.clipId] ?: return
+        if (chunk.formatIndex !in transfer.formats.indices ||
+            chunk.total != transfer.chunkCounts[chunk.formatIndex] ||
+            chunk.index !in 0 until chunk.total ||
+            transfer.formats[chunk.formatIndex].data != null
+        ) {
+            Log.e(TAG, "clipboard_chunk invalid metadata clip_id=${chunk.clipId.substring(0, 8)}")
+            clipboardTransfers.remove(chunk.clipId)
+            return
+        }
         val computedHash = sha256Hex(chunk.data)
         if (computedHash != chunk.sha256) {
             Log.e(TAG, "clipboard_chunk hash mismatch clip_id=${chunk.clipId.substring(0, 8)}")
@@ -161,15 +224,12 @@ class ClipboardSender(private val context: Context) {
         val fmtChunks = transfer.receivedChunks[chunk.formatIndex] ?: HashMap()
         fmtChunks[chunk.index] = chunk.data
         transfer.receivedChunks[chunk.formatIndex] = fmtChunks
-        val fmtHashes = transfer.chunkHashes[chunk.formatIndex] ?: HashMap()
-        fmtHashes[chunk.index] = chunk.sha256
-        transfer.chunkHashes[chunk.formatIndex] = fmtHashes
 
         var allComplete = true
         for (i in transfer.formats.indices) {
             if (transfer.formats[i].data == null) {
                 val received = transfer.receivedChunks[i]
-                if (received == null || received.size < transfer.total) {
+                if (received == null || received.size != transfer.chunkCounts[i]) {
                     allComplete = false
                     break
                 }
@@ -180,27 +240,36 @@ class ClipboardSender(private val context: Context) {
         val finalData = HashMap<Int, ByteArray>()
         for (i in transfer.formats.indices) {
             val fmt = transfer.formats[i]
+            val inline = fmt.data
             val data: ByteArray
-            if (fmt.data != null) {
-                data = fmt.data
+            if (inline != null) {
+                if (sha256Hex(inline) != fmt.sha256) {
+                    Log.e(TAG, "clipboard inline hash mismatch clip_id=${chunk.clipId.substring(0, 8)}")
+                    clipboardTransfers.remove(chunk.clipId)
+                    return
+                }
+                data = inline
             } else {
                 val received = transfer.receivedChunks[i] ?: return
                 val assembled = ByteArray(fmt.size)
                 var pos = 0
                 var complete = true
-                var idx = 0
-                while (idx < transfer.total && complete) {
+                for (idx in 0 until transfer.chunkCounts[i]) {
                     val piece = received[idx]
                     if (piece == null) {
                         complete = false
-                    } else {
-                        System.arraycopy(piece, 0, assembled, pos, piece.size)
-                        pos += piece.size
+                        break
                     }
-                    idx++
+                    if (pos + piece.size > fmt.size) {
+                        Log.e(TAG, "clipboard size mismatch clip_id=${chunk.clipId.substring(0, 8)}")
+                        clipboardTransfers.remove(chunk.clipId)
+                        return
+                    }
+                    System.arraycopy(piece, 0, assembled, pos, piece.size)
+                    pos += piece.size
                 }
                 if (!complete) { allComplete = false; break }
-                if (assembled.size != fmt.size) {
+                if (pos != fmt.size) {
                     Log.e(TAG, "clipboard size mismatch clip_id=${chunk.clipId.substring(0, 8)}")
                     clipboardTransfers.remove(chunk.clipId)
                     return
@@ -226,28 +295,26 @@ class ClipboardSender(private val context: Context) {
 
         seenClipIds.add(chunk.clipId)
         clipboardTransfers.remove(chunk.clipId)
-        Log.i(TAG, "clipboard applied clip_id=${chunk.clipId.substring(0, 8)}")
+        Log.i(TAG, "clipboard applied clip_id=${chunk.clipId.substring(0, 8)} formats=${transfer.formats.size}")
     }
 
     private fun applyClipboardToSystem(formats: List<ClipboardFormat>, data: Map<Int, ByteArray>) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val textIndex = formats.indexOfFirst { it.mime == "text/plain" }
+        val htmlIndex = formats.indexOfFirst { it.mime == "text/html" }
+        val imageIndex = formats.indexOfFirst { it.mime == "image/png" }
+        val text = data[textIndex]?.toString(Charsets.UTF_8)
+        val html = data[htmlIndex]?.toString(Charsets.UTF_8)
         val primaryMime = formats.firstOrNull()?.mime ?: "text/plain"
         val clipData = when (primaryMime) {
-            "text/plain" -> {
-                val text = data[0]?.let { String(it, Charsets.UTF_8) } ?: ""
-                ClipData.newPlainText("mirroring", text)
-            }
-            "text/html" -> {
-                val text = data[0]?.let { String(it, Charsets.UTF_8) } ?: ""
-                val html = data[1]?.let { String(it, Charsets.UTF_8) } ?: text
-                ClipData.newHtmlText("mirroring", text, html)
-            }
+            "text/plain" -> ClipData.newPlainText("mirroring", text ?: "")
+            "text/html" -> ClipData.newHtmlText("mirroring", text ?: html ?: "", html ?: "")
             "image/png" -> {
-                val pngData = data[0]
+                val pngData = data[imageIndex]
                 if (pngData != null) {
                     val file = java.io.File(context.cacheDir, "mirroring_clip.png")
                     file.writeBytes(pngData)
-                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                    val uri = FileProvider.getUriForFile(
                         context,
                         "${context.packageName}.fileprovider",
                         file
@@ -263,167 +330,149 @@ class ClipboardSender(private val context: Context) {
     }
 
     private fun sendCurrentClip() {
+        if (!isSendEnabled) return
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = cm.primaryClip
-        if (clip == null || clip.itemCount == 0) return
+        if (clip == null || clip.itemCount == 0) {
+            Log.i(TAG, "sendCurrentClip: no clipboard content")
+            return
+        }
+        if (isSensitiveClip(clip)) {
+            Log.i(TAG, "sendCurrentClip: skipping sensitive clipboard")
+            return
+        }
 
         val item = clip.getItemAt(0)
-        val text = item.text
-        val html = item.htmlText
-        val uri = item.uri
-
         val formats = mutableListOf<ClipboardFormat>()
-        var primaryData: ByteArray? = null
-        var primaryMime = "text/plain"
 
+        fun addFormat(mime: String, data: ByteArray): Boolean {
+            return try {
+                formats.add(ClipboardPayloadPolicy.format(mime, data))
+                true
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "Clipboard item exceeds size cap: mime=$mime size=${data.size} limit=${ClipboardTransferLimits.capFor(mime)}")
+                false
+            }
+        }
+
+        val text = item.text
         if (text != null) {
-            val data = text.toString().toByteArray(Charsets.UTF_8)
-            primaryData = data
-            primaryMime = "text/plain"
-            formats.add(ClipboardFormat("text/plain", data.size, sha256Hex(data), data))
+            if (!addFormat("text/plain", text.toString().toByteArray(Charsets.UTF_8))) return
         }
+        val html = item.htmlText
         if (html != null) {
-            val data = html.toString().toByteArray(Charsets.UTF_8)
-            formats.add(ClipboardFormat("text/html", data.size, sha256Hex(data), data))
+            if (!addFormat("text/html", html.toString().toByteArray(Charsets.UTF_8))) return
         }
+        val uri = item.uri
         if (uri != null) {
-            uriData(uri)?.let { data ->
-                formats.add(ClipboardFormat("image/png", data.size, sha256Hex(data), data))
-                if (primaryData == null) {
-                    primaryData = data
-                    primaryMime = "image/png"
-                }
+            val image = readPngUri(uri)
+            if (image.oversized) return
+            if (image.data != null) {
+                if (!addFormat("image/png", image.data)) return
             }
         }
 
-        if (formats.isEmpty() || primaryData == null) return
-
-        // Size caps.
-        for (fmt in formats) {
-            val cap = if (fmt.mime == "image/png") 10_485_760L else 1_048_576L
-            if (fmt.size > cap) {
-                Log.w(TAG, "Clipboard item exceeds size cap: ${fmt.mime} ${fmt.size}")
-                return
-            }
+        if (formats.isEmpty()) {
+            Log.i(TAG, "sendCurrentClip: no supported clipboard content")
+            return
         }
 
         val clipId = UUID.randomUUID().toString().lowercase()
         val origin = "android"
-        val (sync, chunks) = buildTransfer(clipId, origin, formats, primaryData!!, primaryMime)
+        val deviceId = CertificateStore.deviceFingerprintHex(context).take(32)
+        val (sync, chunks) = ClipboardTransferBuilder.build(clipId, origin, deviceId, formats)
 
-        // Send via standalone TLS connection (works with or without screen sharing).
         val sent = sendRaw(sync, chunks)
         if (sent) {
-            Log.i(TAG, "Clipboard sent clip_id=$clipId origin=$origin chunks=${chunks.size}")
+            Log.i(TAG, "Clipboard sent clip_id=$clipId origin=$origin formats=${sync.formats.size} chunks=${chunks.size}")
         } else {
             Log.w(TAG, "Clipboard not sent: no TLS connection to Mac")
         }
     }
 
-    private fun sendRaw(sync: ClipboardSync, chunks: List<ClipboardChunk>): Boolean {
-        val client = tlsClient ?: return false
-        val payload = org.json.JSONObject()
-            .put("type", sync.type)
-            .put("version", sync.version)
-            .put("device_id", sync.deviceId)
-        if (sync.sessionId != null) payload.put("session_id", sync.sessionId)
-        payload.put("clip_id", sync.clipId)
-            .put("origin", sync.origin)
-        val formatsArr = org.json.JSONArray()
-        for (fmt in sync.formats) {
-            val fmtObj = org.json.JSONObject()
-                .put("mime", fmt.mime)
-                .put("size", fmt.size)
-                .put("sha256", fmt.sha256)
-            if (fmt.data != null) fmtObj.put("data", Base64.encodeToString(fmt.data, Base64.NO_WRAP))
-            formatsArr.put(fmtObj)
-        }
-        payload.put("formats", formatsArr)
-        payload.put("total_chunks", sync.totalChunks)
-        client.sendText(payload.toString())
-        for (chunk in chunks) {
-            val chunkPayload = org.json.JSONObject()
-                .put("type", chunk.type)
-                .put("version", chunk.version)
-                .put("device_id", chunk.deviceId)
-            if (chunk.sessionId != null) chunkPayload.put("session_id", chunk.sessionId)
-            chunkPayload.put("clip_id", chunk.clipId)
-                .put("format_index", chunk.formatIndex)
-                .put("index", chunk.index)
-                .put("total", chunk.total)
-                .put("data", Base64.encodeToString(chunk.data, Base64.NO_WRAP))
-                .put("sha256", chunk.sha256)
-            client.sendText(chunkPayload.toString())
-        }
-        return true
+    private fun isSensitiveClip(clip: ClipData): Boolean {
+        val extras = clip.description.extras ?: return false
+        return extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
     }
 
-    private fun buildTransfer(
-        clipId: String,
-        origin: String,
-        formats: List<ClipboardFormat>,
-        primaryData: ByteArray,
-        primaryMime: String,
-    ): Pair<ClipboardSync, List<ClipboardChunk>> {
-        val syncFormats = mutableListOf<ClipboardFormat>()
-        val chunks = mutableListOf<ClipboardChunk>()
+    private data class UriReadResult(val data: ByteArray?, val oversized: Boolean)
 
-        for ((i, fmt) in formats.withIndex()) {
-            val needsChunks = (fmt.size > maxInlineBytes) || (fmt.mime == "image/png")
-            if (needsChunks) {
-                val data = fmt.data ?: continue
-                val chunkList = chunkData(data)
-                for ((idx, chunk) in chunkList.withIndex()) {
-                    chunks.add(ClipboardChunk(
-                        version = 3,
-                        deviceId = "",
-                        sessionId = null,
-                        clipId = clipId,
-                        formatIndex = i,
-                        index = idx,
-                        total = chunkList.size,
-                        data = chunk,
-                        sha256 = sha256Hex(chunk),
-                    ))
-                }
-                syncFormats.add(ClipboardFormat(fmt.mime, fmt.size, fmt.sha256, data = null))
-            } else {
-                syncFormats.add(fmt)
-            }
-        }
-
-        val sync = ClipboardSync(
-            version = 3,
-            deviceId = "",
-            sessionId = null,
-            clipId = clipId,
-            origin = origin,
-            formats = syncFormats,
-            totalChunks = chunks.size,
-        )
-        return Pair(sync, chunks)
-    }
-
-    private fun uriData(uri: android.net.Uri): ByteArray? {
-        return try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                input.readBytes()
-            }
+    private fun readPngUri(uri: android.net.Uri): UriReadResult {
+        val mime = try {
+            context.contentResolver.getType(uri)?.lowercase()
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to read URI $uri: ${e.message}")
+            Log.w(TAG, "Failed to resolve URI MIME: ${e.javaClass.simpleName}")
             null
         }
+        if (mime != "image/png") {
+            Log.w(TAG, "Skipping clipboard URI with unsupported MIME=${mime ?: "unknown"}")
+            return UriReadResult(null, false)
+        }
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val data = ClipboardPayloadPolicy.readLimited(input, ClipboardTransferLimits.maxImageBytes)
+                when {
+                    data.size > ClipboardTransferLimits.maxImageBytes -> {
+                        Log.w(TAG, "Clipboard image exceeds size cap: limit=${ClipboardTransferLimits.maxImageBytes}")
+                        UriReadResult(null, true)
+                    }
+                    data.isEmpty() -> {
+                        Log.w(TAG, "Clipboard image is empty")
+                        UriReadResult(null, false)
+                    }
+                    else -> UriReadResult(data, false)
+                }
+            } ?: UriReadResult(null, false)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read clipboard URI: ${e.javaClass.simpleName}")
+            UriReadResult(null, false)
+        }
     }
 
-    private fun chunkData(data: ByteArray): List<ByteArray> {
-        val chunks = mutableListOf<ByteArray>()
-        var offset = 0
-        while (offset < data.size) {
-            val len = Math.min(chunkSize.toInt(), data.size - offset)
-            chunks.add(data.copyOfRange(offset, offset + len))
-            offset += len
+    private fun sendRaw(sync: ClipboardSync, chunks: List<ClipboardChunk>): Boolean {
+        val client = tlsClient ?: return false
+        try {
+            val payload = org.json.JSONObject()
+                .put("type", sync.type)
+                .put("version", sync.version)
+                .put("device_id", sync.deviceId)
+            if (sync.sessionId != null) payload.put("session_id", sync.sessionId)
+            payload.put("clip_id", sync.clipId)
+                .put("origin", sync.origin)
+            val formatsArr = org.json.JSONArray()
+            for (fmt in sync.formats) {
+                val fmtObj = org.json.JSONObject()
+                    .put("mime", fmt.mime)
+                    .put("size", fmt.size)
+                    .put("sha256", fmt.sha256)
+                if (fmt.data != null) fmtObj.put("data", Base64.encodeToString(fmt.data, Base64.NO_WRAP))
+                formatsArr.put(fmtObj)
+            }
+            payload.put("formats", formatsArr)
+            payload.put("chunk_counts", org.json.JSONArray(sync.chunkCounts))
+            client.sendText(payload.toString())
+            for (chunk in chunks) {
+                val chunkPayload = org.json.JSONObject()
+                    .put("type", chunk.type)
+                    .put("version", chunk.version)
+                    .put("device_id", chunk.deviceId)
+                if (chunk.sessionId != null) chunkPayload.put("session_id", chunk.sessionId)
+                chunkPayload.put("clip_id", chunk.clipId)
+                    .put("format_index", chunk.formatIndex)
+                    .put("index", chunk.index)
+                    .put("total", chunk.total)
+                    .put("data", Base64.encodeToString(chunk.data, Base64.NO_WRAP))
+                    .put("sha256", chunk.sha256)
+                client.sendText(chunkPayload.toString())
+            }
+            return true
+        } catch (e: Exception) {
+            Log.w(TAG, "Clipboard send failed: ${e.javaClass.simpleName}: ${e.message}")
+            connected = false
+            tlsClient = null
+            try { client.close() } catch (_: Exception) {}
+            return false
         }
-        return chunks
     }
 
     private fun sha256Hex(data: ByteArray): String {

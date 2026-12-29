@@ -3,15 +3,28 @@ import AppKit
 import CryptoKit
 import os
 
+/// Shared clipboard transfer limits. Both peers enforce these after decoding
+/// and before allocating, hashing or sending payloads.
+enum ClipboardLimits {
+    static let maxTextBytes = 1_048_576
+    static let maxImageBytes = 10_485_760
+    static let inlineMaxBytes = 262_144
+    static let chunkBytes = 65_536
+    static let maxFormats = 3
+    static let maxMessageBytes = 2 * 1024 * 1024
+}
+
 /// Polls NSPasteboard.general.changeCount (~300 ms) and reports local changes.
 /// After a remote write, the handler records the resulting changeCount and the
 /// poller ignores exactly that one change to avoid echo loops.
+/// All state is confined to the main thread.
 final class ClipboardPoller {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "ClipboardPoller")
-    private static let interval: TimeInterval = 0.3
+    private static let defaultInterval: TimeInterval = 0.3
 
-    private let queue = DispatchQueue(label: "com.mirroring.macos.clipboard")
-    private var timer: Timer?
+    private let pasteboard: NSPasteboard
+    private let interval: TimeInterval
+    private var timer: DispatchSourceTimer?
     private var lastChangeCount: Int = -1
     /// changeCount produced by a remote write; ignored exactly once.
     var suppressedChangeCount: Int?
@@ -19,36 +32,54 @@ final class ClipboardPoller {
     var isEnabled = false
     var onChange: (() -> Void)?
 
+    init(pasteboard: NSPasteboard = .general,
+         interval: TimeInterval = ClipboardPoller.defaultInterval) {
+        self.pasteboard = pasteboard
+        self.interval = interval
+    }
+
+    deinit {
+        timer?.setEventHandler {}
+        timer?.cancel()
+    }
+
     func start() {
-        queue.async { [weak self] in
-            self?._start()
-        }
+        onMain { [weak self] in self?._start() }
     }
 
     func stop() {
-        queue.async { [weak self] in
-            self?._stop()
+        onMain { [weak self] in self?._stop() }
+    }
+
+    private func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
         }
     }
 
     private func _start() {
         guard timer == nil else { return }
-        lastChangeCount = NSPasteboard.general.changeCount
-        let timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in
-            self?._tick()
-        }
-        RunLoop.current.add(timer, forMode: .common)
+        lastChangeCount = pasteboard.changeCount
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + interval,
+                       repeating: interval,
+                       leeway: .milliseconds(50))
+        timer.setEventHandler { [weak self] in self?.tick() }
         self.timer = timer
+        timer.resume()
     }
 
     private func _stop() {
-        timer?.invalidate()
+        timer?.setEventHandler {}
+        timer?.cancel()
         timer = nil
     }
 
-    @objc private func _tick() {
+    private func tick() {
         guard isEnabled else { return }
-        let count = NSPasteboard.general.changeCount
+        let count = pasteboard.changeCount
         guard count != lastChangeCount else { return }
         // Ignore the change produced by our own remote write.
         if let suppressed = suppressedChangeCount, count == suppressed {
@@ -65,65 +96,100 @@ final class ClipboardPoller {
     }
 }
 
-/// Reads available flavors from NSPasteboard.general, skipping ConcealedType
-/// and TransientType items. Returns the primary flavor data and all formats.
+/// Canonical pasteboard contents ready for transfer.
 struct PasteboardSnapshot {
-    let primaryData: Data
-    let primaryMime: String
     let formats: [ClipboardFormat]
 }
 
-/// Reads the current pasteboard contents into ClipboardFormat entries.
-/// Skips ConcealedType and TransientType items.
+struct PasteboardContent {
+    var textData: Data?
+    var htmlData: Data?
+    var pngData: Data?
+    var tiffData: Data?
+}
+
+/// Current pasteboard privacy markers, from nspasteboard.org.
+func isPrivatePasteboard(types: [NSPasteboard.PasteboardType]) -> Bool {
+    let markers: Set<String> = [
+        "org.nspasteboard.ConcealedType",
+        "org.nspasteboard.TransientType",
+    ]
+    return types.contains { markers.contains($0.rawValue) }
+}
+
+/// Reads the current pasteboard into canonical formats (text/plain,
+/// text/html, image/png). Returns nil when empty, private or unsupported.
 func readPasteboardSnapshot() -> PasteboardSnapshot? {
     let pasteboard = NSPasteboard.general
     let types = pasteboard.types ?? []
-
-    // Skip concealed and transient items.
-    let filteredTypes = types.filter {
-        $0.rawValue != "NSConcealedPboardType" &&
-        $0.rawValue != "NSTransientType"
-    }
-    guard !filteredTypes.isEmpty else { return nil }
-
-    // Determine primary flavor: text/plain > text/html > image/png > first available
-    let primaryType: NSPasteboard.PasteboardType
-    if filteredTypes.contains(.string) {
-        primaryType = .string
-    } else if filteredTypes.contains(NSPasteboard.PasteboardType(rawValue: "text/html")) {
-        primaryType = NSPasteboard.PasteboardType(rawValue: "text/html")
-    } else if filteredTypes.contains(.png) {
-        primaryType = .png
-    } else {
-        primaryType = filteredTypes[0]
+    guard !types.isEmpty else { return nil }
+    if isPrivatePasteboard(types: types) {
+        os_log("ClipboardPoller: skipping concealed/transient pasteboard",
+               log: OSLog(subsystem: "com.mirroring.macos", category: "ClipboardPoller"),
+               type: .info)
+        return nil
     }
 
-    guard let primaryData = pasteboard.data(forType: primaryType) else { return nil }
-    let primaryMime: String
-    if primaryType == .string { primaryMime = "text/plain" }
-    else if primaryType.rawValue == "text/html" { primaryMime = "text/html" }
-    else if primaryType == .png { primaryMime = "image/png" }
-    else { primaryMime = primaryType.rawValue }
+    let content = PasteboardContent(
+        textData: types.contains(.string) ? pasteboard.data(forType: .string) : nil,
+        htmlData: types.contains(.html) ? pasteboard.data(forType: .html) : nil,
+        pngData: types.contains(.png) ? pasteboard.data(forType: .png) : nil,
+        tiffData: types.contains(.tiff) ? pasteboard.data(forType: .tiff) : nil
+    )
+    return makePasteboardSnapshot(from: content, tiffToPNG: convertTIFFToPNG)
+}
 
+/// Normalizes raw pasteboard data into canonical formats, dropping oversized
+/// entries before hashing. TIFF is used only when PNG is absent.
+func makePasteboardSnapshot(
+    from content: PasteboardContent,
+    tiffToPNG: (Data) -> Data?
+) -> PasteboardSnapshot? {
     var formats: [ClipboardFormat] = []
-    for type in filteredTypes {
-        guard let data = pasteboard.data(forType: type) else { continue }
-        let mime: String
-        switch type {
-        case .string: mime = "text/plain"
-        case NSPasteboard.PasteboardType(rawValue: "text/html"): mime = "text/html"
-        case .png: mime = "image/png"
-        default: mime = type.rawValue
+    let log = OSLog(subsystem: "com.mirroring.macos", category: "ClipboardPoller")
+
+    if let text = content.textData {
+        if text.count <= ClipboardLimits.maxTextBytes {
+            formats.append(makeClipboardFormat(mime: "text/plain", data: text))
+        } else {
+            os_log("ClipboardPoller: skipping oversized text/plain bytes=%{public}d limit=%{public}d",
+                   log: log, type: .info, text.count, ClipboardLimits.maxTextBytes)
         }
-        let hash = Data(SHA256.hash(data: data)).compactMap { String(format: "%02x", $0) }.joined()
-        formats.append(ClipboardFormat(mime: mime, size: data.count, sha256: hash, data: data))
+    }
+    if let html = content.htmlData {
+        if html.count <= ClipboardLimits.maxTextBytes {
+            formats.append(makeClipboardFormat(mime: "text/html", data: html))
+        } else {
+            os_log("ClipboardPoller: skipping oversized text/html bytes=%{public}d limit=%{public}d",
+                   log: log, type: .info, html.count, ClipboardLimits.maxTextBytes)
+        }
+    }
+    let png = content.pngData ?? content.tiffData.flatMap(tiffToPNG)
+    if let png = png {
+        if png.count <= ClipboardLimits.maxImageBytes {
+            formats.append(makeClipboardFormat(mime: "image/png", data: png))
+        } else {
+            os_log("ClipboardPoller: skipping oversized image/png bytes=%{public}d limit=%{public}d",
+                   log: log, type: .info, png.count, ClipboardLimits.maxImageBytes)
+        }
     }
 
-    return PasteboardSnapshot(primaryData: primaryData, primaryMime: primaryMime, formats: formats)
+    guard !formats.isEmpty else { return nil }
+    return PasteboardSnapshot(formats: formats)
+}
+
+private func makeClipboardFormat(mime: String, data: Data) -> ClipboardFormat {
+    let hash = Data(SHA256.hash(data: data)).compactMap { String(format: "%02x", $0) }.joined()
+    return ClipboardFormat(mime: mime, size: data.count, sha256: hash, data: data)
+}
+
+private func convertTIFFToPNG(_ data: Data) -> Data? {
+    guard let bitmap = NSBitmapImageRep(data: data) else { return nil }
+    return bitmap.representation(using: .png, properties: [:])
 }
 
 /// Splits data into 64 KB chunks.
-private func chunkData(_ data: Data, chunkSize: Int = 65_536) -> [Data] {
+private func chunkData(_ data: Data, chunkSize: Int = ClipboardLimits.chunkBytes) -> [Data] {
     var chunks: [Data] = []
     var offset = 0
     while offset < data.count {
@@ -144,11 +210,11 @@ func buildClipboardTransfer(
     snapshot: PasteboardSnapshot
 ) -> (sync: ClipboardSync, chunks: [ClipboardChunk]) {
     var formats: [ClipboardFormat] = []
+    var chunkCounts: [Int] = []
     var allChunks: [ClipboardChunk] = []
-    var totalChunks = 0
 
     for (i, fmt) in snapshot.formats.enumerated() {
-        let needsChunks = (fmt.size > 262_144) || (fmt.mime == "image/png")
+        let needsChunks = (fmt.size > ClipboardLimits.inlineMaxBytes) || (fmt.mime == "image/png")
         if needsChunks, let data = fmt.data {
             let chunks = chunkData(data)
             var chunkIndex = 0
@@ -167,7 +233,7 @@ func buildClipboardTransfer(
                 ))
                 chunkIndex += 1
             }
-            totalChunks += chunks.count
+            chunkCounts.append(chunks.count)
             formats.append(ClipboardFormat(
                 mime: fmt.mime,
                 size: fmt.size,
@@ -175,6 +241,7 @@ func buildClipboardTransfer(
                 data: nil // not inlined
             ))
         } else {
+            chunkCounts.append(0)
             formats.append(fmt) // inline
         }
     }
@@ -186,7 +253,7 @@ func buildClipboardTransfer(
         clipId: clipId,
         origin: origin,
         formats: formats,
-        totalChunks: totalChunks
+        chunkCounts: chunkCounts
     )
     return (sync, allChunks)
 }

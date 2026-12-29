@@ -63,7 +63,8 @@ fun MirroringApp() {
     val context = LocalContext.current
     val prefs: SharedPreferences = context.getSharedPreferences("com.mirroring.android.prefs", Context.MODE_PRIVATE)
     var appearance by remember { mutableStateOf(AppearanceStore.read(context)) }
-    var clipboardEnabled by remember { mutableStateOf(prefs.getBoolean("clipboard_enabled", false)) }
+    var clipboardSendEnabled by remember { mutableStateOf(prefs.getBoolean("clipboard_send_enabled", false)) }
+    var clipboardReceiveEnabled by remember { mutableStateOf(prefs.getBoolean("clipboard_receive_enabled", false)) }
     val systemDark = isSystemInDarkTheme()
     val darkTheme = when (appearance) {
         Appearance.System -> systemDark
@@ -368,10 +369,15 @@ fun MirroringApp() {
                     },
                     pairedDevices = pairedDevicesMap,
                     onUnpair = { pairViewModel.unpair(it) },
-                    clipboardEnabled = clipboardEnabled,
-                    onClipboardEnabledChange = { enabled ->
-                        clipboardEnabled = enabled
-                        prefs.edit().putBoolean("clipboard_enabled", enabled).apply()
+                    clipboardSendEnabled = clipboardSendEnabled,
+                    onClipboardSendEnabledChange = { enabled ->
+                        clipboardSendEnabled = enabled
+                        prefs.edit().putBoolean("clipboard_send_enabled", enabled).apply()
+                    },
+                    clipboardReceiveEnabled = clipboardReceiveEnabled,
+                    onClipboardReceiveEnabledChange = { enabled ->
+                        clipboardReceiveEnabled = enabled
+                        prefs.edit().putBoolean("clipboard_receive_enabled", enabled).apply()
                     },
                 )
             }

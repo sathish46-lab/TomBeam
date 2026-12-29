@@ -8,8 +8,8 @@ import Security
 /// connection carrying the Mac's test certificate.
 final class PairingIntegrationTest: XCTestCase {
 
-    func testManualCheckCodePairingIsRejected() throws {
-        // Manual check-code pairing is disabled: QR only with certificate pinning.
+    func testManualCheckCodePairingSucceeds() throws {
+        // Manual check-code pairing is enabled by default per AGENTS.md.
         let identity = try XCTUnwrap(CertificateStore.secIdentity)
         let persistence = InMemoryPairingPersistence()
         let store = PairingStore(persistence: persistence)
@@ -52,12 +52,11 @@ final class PairingIntegrationTest: XCTestCase {
         let response = try XCTUnwrap(JSONSerialization.jsonObject(with: responseData) as? [String: Any])
         XCTAssertEqual(response["type"] as? String, "pair_result")
         XCTAssertEqual(response["device_id"] as? String, CertificateStore.deviceId)
-        XCTAssertEqual(response["success"] as? Bool, false)
-        XCTAssertEqual(response["reason"] as? String, "invalid_token")
+        XCTAssertEqual(response["success"] as? Bool, true)
 
-        XCTAssertTrue(viewModel.pairedDevices.isEmpty)
-        XCTAssertFalse(store.isPaired(deviceId: CertificateStore.deviceId,
-                                      fingerprint: CertificateStore.fingerprintHex))
+        waitUntil(timeout: 3) { !viewModel.pairedDevices.isEmpty }
+        XCTAssertTrue(store.isPaired(deviceId: CertificateStore.deviceId,
+                                     fingerprint: CertificateStore.fingerprintHex))
     }
 
     func testQrTokenPairingSucceeds() throws {

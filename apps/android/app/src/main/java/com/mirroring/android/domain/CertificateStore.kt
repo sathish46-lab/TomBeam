@@ -49,8 +49,16 @@ object CertificateStore {
     /** Returns the stable device id, creating the key on first use. */
     fun ensureKeyPair(context: Context): String = deviceFingerprintHex(context).take(32)
 
-    fun keyManagers(): Array<KeyManager> =
-        KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-            .apply { init(keyStore(), null) }
-            .keyManagers
+    fun keyManagers(): Array<KeyManager> {
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        kmf.init(keyStore(), null)
+        val managers = kmf.keyManagers
+        val aliases = mutableListOf<String>()
+        val enumAliases = keyStore().aliases()
+        while (enumAliases.hasMoreElements()) {
+            aliases.add(enumAliases.nextElement())
+        }
+        android.util.Log.i("CertificateStore", "keyManagers: count=${managers.size}, storeAliases=$aliases")
+        return managers
+    }
 }

@@ -4,7 +4,8 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage("appearance") private var appearanceRaw = Appearance.system.rawValue
     @State private var screenRecordingAllowed = CGPreflightScreenCaptureAccess()
-    @AppStorage("clipboard_enabled") private var clipboardEnabled = false
+    @AppStorage("clipboard_send_enabled") private var clipboardSendEnabled = false
+    @AppStorage("clipboard_receive_enabled") private var clipboardReceiveEnabled = false
     @EnvironmentObject private var pairingViewModel: PairingViewModel
     @Environment(MirroringSessionHandler.self) private var sessionHandler
     @Environment(\.palette) private var palette
@@ -49,11 +50,15 @@ struct SettingsView: View {
             }
 
             Section("Clipboard sync") {
-                Toggle("Sync clipboard with phone", isOn: $clipboardEnabled)
-                    .onChange(of: clipboardEnabled) { _, newValue in
-                        sessionHandler.setClipboardEnabled(newValue)
+                Toggle("Send clipboard from Mac to phone", isOn: $clipboardSendEnabled)
+                    .onChange(of: clipboardSendEnabled) { _, newValue in
+                        sessionHandler.setClipboardSendEnabled(newValue)
                     }
-                Text("When on, copying on your Mac sends to the paired phone, and vice versa. Requires both apps to be open and paired.")
+                Toggle("Receive clipboard from phone on Mac", isOn: $clipboardReceiveEnabled)
+                    .onChange(of: clipboardReceiveEnabled) { _, newValue in
+                        sessionHandler.setClipboardReceiveEnabled(newValue)
+                    }
+                Text("Both switches start off. Only turn on the direction you need. Sensitive and concealed content is skipped. Requires both apps to be open and paired.")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
             }

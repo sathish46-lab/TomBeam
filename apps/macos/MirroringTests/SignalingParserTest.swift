@@ -246,7 +246,7 @@ final class SignalingParserTest: XCTestCase {
         let data = textData.data(using: .utf8)!
         let sha = SHA256.hash(data: data).compactMap { String(format: "%02x", $0) }.joined()
         let json = """
-        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":\(data.count),"sha256":"\(sha)","data":"\(data.base64EncodedString())"}],"total_chunks":0}
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":\(data.count),"sha256":"\(sha)","data":"\(data.base64EncodedString())"}],"chunk_counts":[0]}
         """
         let message = try SignalingParser.parse(json)
         guard case .clipboardSync(let sync) = message else {
@@ -257,13 +257,13 @@ final class SignalingParserTest: XCTestCase {
         XCTAssertEqual(sync.formats.count, 1)
         XCTAssertEqual(sync.formats[0].mime, "text/plain")
         XCTAssertEqual(sync.formats[0].data, data)
-        XCTAssertEqual(sync.totalChunks, 0)
+        XCTAssertEqual(sync.chunkCounts, [0])
     }
 
     func testValidClipboardSyncWithChunks() throws {
         let badSha = String(repeating: "a", count: 64)
         let json = """
-        {"type":"clipboard_sync","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","clip_id":"\(clipId)","origin":"macos","formats":[{"mime":"image/png","size":100000,"sha256":"\(badSha)"}],"total_chunks":3}
+        {"type":"clipboard_sync","version":3,"device_id":"mac-device-1","session_id":"\(sessionId)","clip_id":"\(clipId)","origin":"macos","formats":[{"mime":"image/png","size":150000,"sha256":"\(badSha)"}],"chunk_counts":[3]}
         """
         let message = try SignalingParser.parse(json)
         guard case .clipboardSync(let sync) = message else {
@@ -272,7 +272,7 @@ final class SignalingParserTest: XCTestCase {
         XCTAssertEqual(sync.sessionId, sessionId)
         XCTAssertEqual(sync.origin, "macos")
         XCTAssertEqual(sync.formats[0].mime, "image/png")
-        XCTAssertEqual(sync.totalChunks, 3)
+        XCTAssertEqual(sync.chunkCounts, [3])
         XCTAssertNil(sync.formats[0].data)
     }
 
@@ -295,7 +295,7 @@ final class SignalingParserTest: XCTestCase {
 
     func testRejectClipboardSyncBadMime() throws {
         let json = """
-        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"application/pdf","size":10,"sha256":"\(String(repeating: "a", count: 64))"}],"total_chunks":0}
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"application/pdf","size":10,"sha256":"\(String(repeating: "a", count: 64))"}],"chunk_counts":[0]}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { error in
             XCTAssertEqual(error as? SignalingError, .invalidField("mime"))
@@ -304,29 +304,97 @@ final class SignalingParserTest: XCTestCase {
 
     func testRejectClipboardSyncOversizeText() throws {
         let json = """
-        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":2000000,"sha256":"\(String(repeating: "a", count: 64))"}],"total_chunks":0}
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":2000000,"sha256":"\(String(repeating: "a", count: 64))"}],"chunk_counts":[0]}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
     }
 
     func testRejectClipboardSyncBadHash() throws {
         let json = """
-        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":10,"sha256":"invalid","data":"dGVzdA=="}],"total_chunks":0}
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":10,"sha256":"invalid","data":"dGVzdA=="}],"chunk_counts":[0]}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
     }
 
     func testRejectClipboardChunkBadHash() throws {
         let json = """
-        {"type":"clipboard_chunk","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","format_index":0,"index":0,"total":1,"data":"dGVzdA==","sha256":"\(String(repeating: "b", count: 64))"}
+        {"type":"clipboard_chunk","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","format_index":0,"index":0,"total":1,"data":"dGVzdA==","sha256":"not-a-hash"}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
     }
 
     func testRejectClipboardSyncExtraFields() throws {
         let json = """
-        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":10,"sha256":"\(String(repeating: "a", count: 64))"}],"total_chunks":0,"extra":"nope"}
+        {"type":"clipboard_sync","version":3,"device_id":"phone-device-1","clip_id":"\(clipId)","origin":"android","formats":[{"mime":"text/plain","size":10,"sha256":"\(String(repeating: "a", count: 64))"}],"chunk_counts":[0],"extra":"nope"}
         """
         XCTAssertThrowsError(try SignalingParser.parse(json)) { _ in }
+    }
+}
+
+final class ClipboardPollerTest: XCTestCase {
+    private func hash(_ data: Data) -> String {
+        SHA256.hash(data: data).compactMap { String(format: "%02x", $0) }.joined()
+    }
+
+    func testPrivatePasteboardMarkersAreDetected() {
+        XCTAssertTrue(isPrivatePasteboard(types: [NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")]))
+        XCTAssertTrue(isPrivatePasteboard(types: [NSPasteboard.PasteboardType("org.nspasteboard.TransientType")]))
+        XCTAssertFalse(isPrivatePasteboard(types: [.string]))
+    }
+
+    func testSnapshotUsesCanonicalOrderAndDropsOversizeText() {
+        let html = Data("<b>hello</b>".utf8)
+        let png = Data([0x89, 0x50, 0x4e, 0x47])
+        let oversized = Data(repeating: 0x61, count: ClipboardLimits.maxTextBytes + 1)
+        let content = PasteboardContent(textData: oversized, htmlData: html, pngData: png, tiffData: nil)
+        let snapshot = makePasteboardSnapshot(from: content) { _ in
+            XCTFail("TIFF converter must not run when PNG is present")
+            return nil
+        }
+        let formats = snapshot?.formats ?? []
+        XCTAssertEqual(formats.map(\.mime), ["text/html", "image/png"])
+        XCTAssertEqual(formats[0].sha256, hash(html))
+        XCTAssertEqual(formats[1].sha256, hash(png))
+        XCTAssertEqual(formats[1].size, png.count)
+    }
+
+    func testSnapshotFallsBackToTIFFConversion() {
+        let tiff = Data([1, 2, 3])
+        let converted = Data([9, 8, 7, 6])
+        let snapshot = makePasteboardSnapshot(from: PasteboardContent(tiffData: tiff)) { input in
+            XCTAssertEqual(input, tiff)
+            return converted
+        }
+        XCTAssertEqual(snapshot?.formats.map(\.mime), ["image/png"])
+        XCTAssertEqual(snapshot?.formats.first?.data, converted)
+        XCTAssertEqual(snapshot?.formats.first?.sha256, hash(converted))
+    }
+
+    func testTransferUsesPerFormatChunkCounts() {
+        let text = Data("inline".utf8)
+        let html = Data(repeating: 0x68, count: ClipboardLimits.inlineMaxBytes + 1)
+        let png = Data(repeating: 0x50, count: ClipboardLimits.chunkBytes * 2 + 10)
+        let snapshot = PasteboardSnapshot(formats: [
+            ClipboardFormat(mime: "text/plain", size: text.count, sha256: hash(text), data: text),
+            ClipboardFormat(mime: "text/html", size: html.count, sha256: hash(html), data: html),
+            ClipboardFormat(mime: "image/png", size: png.count, sha256: hash(png), data: png),
+        ])
+        let clipId = "01234567-89ab-cdef-0123-456789abcdef"
+        let result = buildClipboardTransfer(
+            clipId: clipId,
+            origin: "macos",
+            deviceId: "mac-device-1",
+            sessionId: "session-1234",
+            snapshot: snapshot
+        )
+        XCTAssertEqual(result.sync.chunkCounts, [0, 5, 3])
+        XCTAssertEqual(result.sync.formats[0].data, text)
+        XCTAssertEqual(result.chunks.count, 8)
+        XCTAssertEqual(result.chunks.map(\.formatIndex), [1, 1, 1, 1, 1, 2, 2, 2])
+        XCTAssertEqual(result.chunks.map(\.total), [5, 5, 5, 5, 5, 3, 3, 3])
+        XCTAssertTrue(result.chunks.allSatisfy { $0.sha256 == hash($0.data) })
+        XCTAssertEqual(result.sync.formats.map(\.mime), ["text/plain", "text/html", "image/png"])
+        XCTAssertNil(result.sync.formats[1].data)
+        XCTAssertNil(result.sync.formats[2].data)
     }
 }

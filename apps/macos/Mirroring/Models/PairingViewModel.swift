@@ -212,6 +212,14 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
 
     var isLocked: Bool { store.isLocked() }
 
+    /// Fingerprint of a paired phone, used to route clipboard messages before
+    /// the phone has sent a session or clipboard message on its connection.
+    var primaryPairedFingerprint: String? {
+        store.pairedDevicesSnapshot.values
+            .sorted { $0.deviceId < $1.deviceId }
+            .first?.fingerprint
+    }
+
     func refreshPairedDevices() {
         let snapshot = store.pairedDevicesSnapshot
         pairedDevices = snapshot.values.map {

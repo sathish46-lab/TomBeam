@@ -685,46 +685,80 @@ class ShareSession private constructor(
 
     // MARK: - Clipboard receive
 
+    private fun isClipboardReceiveEnabled(): Boolean {
+        return context.getSharedPreferences("com.mirroring.android.prefs", Context.MODE_PRIVATE)
+            .getBoolean("clipboard_receive_enabled", false)
+    }
+
     private fun onClipboardSync(sync: ClipboardSync) {
+        if (!isClipboardReceiveEnabled()) {
+            Log.i(TAG, "clipboard_sync ignored: receive disabled clip_id=${sync.clipId.substring(0, 8)}")
+            return
+        }
         // Only accept from the paired pinned device. deviceId/sessionId validation
         // is handled by the caller context; here we trust the TLS-peer fingerprint.
-        Log.i(TAG, "clipboard_sync received clip_id=${sync.clipId.substring(0, 8)} origin=${sync.origin} formats=${sync.formats.size}")
+        Log.i(TAG, "clipboard_sync received clip_id=${sync.clipId.substring(0, 8)} origin=${sync.origin} formats=${sync.formats.size} chunks=${sync.chunkCounts.sum()}")
 
         // Echo suppression.
+        if (sync.chunkCounts.size != sync.formats.size) return
         if (seenClipIds.contains(sync.clipId)) return
         val primaryHash = sync.formats.firstOrNull()?.sha256
         if (primaryHash == lastRemoteClipHash) return
 
         // Initialize transfer state.
         val chunksNeeded = HashMap<Int, MutableMap<Int, ByteArray>>()
-        val chunkHashes = HashMap<Int, MutableMap<Int, String>>()
-        val formatSizes = HashMap<Int, Int>()
-        val formatSha256 = HashMap<String, String>()
         for (i in sync.formats.indices) {
-            val fmt = sync.formats[i]
-            formatSizes[i] = fmt.size
-            formatSha256[fmt.mime] = fmt.sha256
-            if (fmt.data != null) {
-                chunksNeeded[i] = HashMap()
-                chunksNeeded[i]!!.put(0, fmt.data)
-                chunkHashes[i] = HashMap()
-                chunkHashes[i]!!.put(0, fmt.sha256)
+            val inline = sync.formats[i].data
+            if (inline != null) {
+                chunksNeeded[i] = hashMapOf(0 to inline)
             }
         }
         clipboardTransfers[sync.clipId] = ClipboardTransferState(
             clipId = sync.clipId,
             formats = sync.formats,
-            total = sync.totalChunks,
+            chunkCounts = sync.chunkCounts,
             receivedChunks = chunksNeeded,
-            chunkHashes = chunkHashes,
-            formatSizes = formatSizes,
-            formatSha256 = formatSha256
         )
+        if (sync.chunkCounts.all { it == 0 }) {
+            finalizeInlineClipboard(sync.clipId)
+        }
+    }
+
+    private fun finalizeInlineClipboard(clipId: String) {
+        val transfer = clipboardTransfers[clipId] ?: return
+        val finalData = HashMap<Int, ByteArray>()
+        for (i in transfer.formats.indices) {
+            val inline = transfer.formats[i].data ?: return
+            if (sha256Hex(inline) != transfer.formats[i].sha256) {
+                Log.e(TAG, "clipboard inline hash mismatch clip_id=${clipId.substring(0, 8)}")
+                clipboardTransfers.remove(clipId)
+                return
+            }
+            finalData[i] = inline
+        }
+        val primaryData = finalData[0]
+        if (primaryData != null) {
+            lastRemoteClipHash = sha256Hex(primaryData)
+        }
+        applyClipboardToSystem(transfer.formats, finalData)
+        seenClipIds.add(clipId)
+        clipboardTransfers.remove(clipId)
+        Log.i(TAG, "clipboard applied clip_id=${clipId.substring(0, 8)} formats=${transfer.formats.size}")
     }
 
     private fun onClipboardChunk(chunk: ClipboardChunk) {
+        if (!isClipboardReceiveEnabled()) return
         Log.d(TAG, "clipboard_chunk received clip_id=${chunk.clipId.substring(0, 8)} fmt=${chunk.formatIndex} idx=${chunk.index}/${chunk.total}")
         val transfer = clipboardTransfers[chunk.clipId] ?: return
+        if (chunk.formatIndex !in transfer.formats.indices ||
+            chunk.total != transfer.chunkCounts[chunk.formatIndex] ||
+            chunk.index !in 0 until chunk.total ||
+            transfer.formats[chunk.formatIndex].data != null
+        ) {
+            Log.e(TAG, "clipboard_chunk invalid metadata clip_id=${chunk.clipId.substring(0, 8)}")
+            clipboardTransfers.remove(chunk.clipId)
+            return
+        }
         // Verify chunk hash.
         val computedHash = sha256Hex(chunk.data)
         if (computedHash != chunk.sha256) {
@@ -732,17 +766,19 @@ class ShareSession private constructor(
             clipboardTransfers.remove(chunk.clipId)
             return
         }
-        transfer.receivedChunks[chunk.formatIndex] = transfer.receivedChunks[chunk.formatIndex] ?: hashMapOf()
-        transfer.receivedChunks[chunk.formatIndex]!!.put(chunk.index, chunk.data)
-        transfer.chunkHashes[chunk.formatIndex] = transfer.chunkHashes[chunk.formatIndex] ?: hashMapOf()
-        transfer.chunkHashes[chunk.formatIndex]!!.put(chunk.index, chunk.sha256)
+        val fmtChunks = transfer.receivedChunks[chunk.formatIndex] ?: hashMapOf()
+        fmtChunks[chunk.index] = chunk.data
+        transfer.receivedChunks[chunk.formatIndex] = fmtChunks
 
         // Check if all chunks for all formats are received.
         var allComplete = true
         for (i in transfer.formats.indices) {
             if (transfer.formats[i].data == null) {
-                val received = transfer.receivedChunks[i] ?: emptyMap()
-                if (received.size < transfer.total) { allComplete = false; break }
+                val received = transfer.receivedChunks[i]
+                if (received == null || received.size != transfer.chunkCounts[i]) {
+                    allComplete = false
+                    break
+                }
             }
         }
         if (!allComplete) return
@@ -751,27 +787,36 @@ class ShareSession private constructor(
         val finalData = HashMap<Int, ByteArray>()
         for (i in transfer.formats.indices) {
             val fmt = transfer.formats[i]
+            val inline = fmt.data
             val data: ByteArray
-            if (fmt.data != null) {
-                data = fmt.data
+            if (inline != null) {
+                if (sha256Hex(inline) != fmt.sha256) {
+                    Log.e(TAG, "clipboard inline hash mismatch clip_id=${chunk.clipId.substring(0, 8)}")
+                    clipboardTransfers.remove(chunk.clipId)
+                    return
+                }
+                data = inline
             } else {
-                val received = transfer.receivedChunks[i] ?: emptyMap()
+                val received = transfer.receivedChunks[i] ?: return
                 val assembled = ByteArray(fmt.size)
                 var pos = 0
                 var complete = true
-                var idx = 0
-                while (idx < transfer.total && complete) {
+                for (idx in 0 until transfer.chunkCounts[i]) {
                     val piece = received[idx]
                     if (piece == null) {
                         complete = false
-                    } else {
-                        System.arraycopy(piece, 0, assembled, pos, piece.size)
-                        pos += piece.size
+                        break
                     }
-                    idx++
+                    if (pos + piece.size > fmt.size) {
+                        Log.e(TAG, "clipboard size mismatch clip_id=${chunk.clipId.substring(0, 8)}")
+                        clipboardTransfers.remove(chunk.clipId)
+                        return
+                    }
+                    System.arraycopy(piece, 0, assembled, pos, piece.size)
+                    pos += piece.size
                 }
                 if (!complete) { allComplete = false; break }
-                if (assembled.size != fmt.size) {
+                if (pos != fmt.size) {
                     Log.e(TAG, "clipboard size mismatch clip_id=${chunk.clipId.substring(0, 8)}")
                     clipboardTransfers.remove(chunk.clipId)
                     return
@@ -799,24 +844,22 @@ class ShareSession private constructor(
 
         seenClipIds.add(chunk.clipId)
         clipboardTransfers.remove(chunk.clipId)
-        Log.i(TAG, "clipboard applied clip_id=${chunk.clipId.substring(0, 8)}")
+        Log.i(TAG, "clipboard applied clip_id=${chunk.clipId.substring(0, 8)} formats=${transfer.formats.size}")
     }
 
     private fun applyClipboardToSystem(formats: List<ClipboardFormat>, data: Map<Int, ByteArray>) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val textIndex = formats.indexOfFirst { it.mime == "text/plain" }
+        val htmlIndex = formats.indexOfFirst { it.mime == "text/html" }
+        val imageIndex = formats.indexOfFirst { it.mime == "image/png" }
+        val text = data[textIndex]?.toString(Charsets.UTF_8)
+        val html = data[htmlIndex]?.toString(Charsets.UTF_8)
         val primaryMime = formats.firstOrNull()?.mime ?: "text/plain"
         val clipData = when (primaryMime) {
-            "text/plain" -> {
-                val text = data[0]?.let { String(it, Charsets.UTF_8) } ?: ""
-                ClipData.newPlainText("mirroring", text)
-            }
-            "text/html" -> {
-                val text = data[0]?.let { String(it, Charsets.UTF_8) } ?: ""
-                val html = data[1]?.let { String(it, Charsets.UTF_8) } ?: text
-                ClipData.newHtmlText("mirroring", text, html)
-            }
+            "text/plain" -> ClipData.newPlainText("mirroring", text ?: "")
+            "text/html" -> ClipData.newHtmlText("mirroring", text ?: html ?: "", html ?: "")
             "image/png" -> {
-                val pngData = data[0]
+                val pngData = data[imageIndex]
                 if (pngData != null) {
                     val file = java.io.File(context.cacheDir, "mirroring_clip.png")
                     file.writeBytes(pngData)
@@ -1078,11 +1121,11 @@ class ShareSession private constructor(
                 .put("mime", fmt.mime)
                 .put("size", fmt.size)
                 .put("sha256", fmt.sha256)
-            if (fmt.data != null) payload.put("data", Base64.getEncoder().encodeToString(fmt.data))
+            if (fmt.data != null) fmtObj.put("data", Base64.getEncoder().encodeToString(fmt.data))
             formatsArr.put(fmtObj)
         }
         payload.put("formats", formatsArr)
-        payload.put("total_chunks", sync.totalChunks)
+        payload.put("chunk_counts", JSONArray(sync.chunkCounts))
         sendText(payload.toString())
         for (chunk in chunks) {
             val chunkPayload = JSONObject()
@@ -1104,9 +1147,6 @@ class ShareSession private constructor(
 data class ClipboardTransferState(
     val clipId: String,
     val formats: List<ClipboardFormat>,
-    val total: Int,
+    val chunkCounts: List<Int>,
     var receivedChunks: MutableMap<Int, MutableMap<Int, ByteArray>>,
-    var chunkHashes: MutableMap<Int, MutableMap<Int, String>>,
-    val formatSizes: Map<Int, Int>,
-    val formatSha256: Map<String, String>,
 )

@@ -66,6 +66,7 @@ android {
             }
         }
         debug {
+            isDebuggable = true
             if (hasDebugSigning) {
                 signingConfig = signingConfigs.getByName("debug")
             }

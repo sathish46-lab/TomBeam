@@ -22,8 +22,10 @@ final class MirroringSessionHandler {
     var onConnectionFailed: ((ConnectionFailed, String) -> Void)?
     var onStats: ((Int, Double, Int, Int) -> Void)? // fps, bitrateMbps, rttMs, framesPerSecond
     var onConnectionLost: (() -> Void)?
-    /// Send a raw signaling JSON text to the paired peer over the control channel.
-    var onSendClipboard: ((String) -> Void)?
+    /// Send a raw clipboard signaling JSON text to the paired peer over the control channel.
+    var onSendClipboard: ((String, String) -> Void)?
+    /// Resolves a paired phone fingerprint before any session or clipboard message has arrived.
+    var clipboardTargetResolver: (() -> String?)?
 
     /// Session state machine: idle, connecting, receiving, lost.
     /// "receiving" is only entered after the first decoded frame is reported.
@@ -97,6 +99,13 @@ final class MirroringSessionHandler {
     /// Clipboard poller for detecting local pasteboard changes.
     @ObservationIgnored private var clipboardPoller: ClipboardPoller?
 
+    static let clipboardSendEnabledKey = "clipboard_send_enabled"
+    static let clipboardReceiveEnabledKey = "clipboard_receive_enabled"
+
+    /// Separate, default-off clipboard directions.
+    @ObservationIgnored var clipboardSendEnabled: Bool = false
+    @ObservationIgnored var clipboardReceiveEnabled: Bool = false
+
     /// Rate limit: minimum interval between clipboard sends (ms).
     private let clipboardSendIntervalMs: Int64 = 500
     @ObservationIgnored private var lastClipboardSendMs: Int64 = 0
@@ -120,6 +129,9 @@ final class MirroringSessionHandler {
     }
 
     init() {
+        let defaults = UserDefaults.standard
+        clipboardSendEnabled = defaults.bool(forKey: Self.clipboardSendEnabledKey)
+        clipboardReceiveEnabled = defaults.bool(forKey: Self.clipboardReceiveEnabledKey)
         startStaleFrameMonitor()
         startPathMonitor()
         startTestStateTimer()
@@ -315,12 +327,22 @@ final class MirroringSessionHandler {
     // MARK: - Clipboard receive
 
     private func handleClipboardSync(_ sync: ClipboardSync, from peerFingerprint: String) {
+        guard clipboardReceiveEnabled else {
+            os_log("MirroringSessionHandler: clipboard_sync ignored: receive disabled",
+                   log: Self.log, type: .info)
+            return
+        }
         // Only accept from the paired pinned device.
         guard PairingViewModel.isValidDeviceIdentity(
             deviceId: sync.deviceId,
             fingerprint: peerFingerprint
         ) else {
             os_log("MirroringSessionHandler: clipboard_sync from unpaired peer",
+                   log: Self.log, type: .error)
+            return
+        }
+        guard sync.chunkCounts.count == sync.formats.count else {
+            os_log("MirroringSessionHandler: clipboard_sync malformed chunk_counts",
                    log: Self.log, type: .error)
             return
         }
@@ -332,36 +354,42 @@ final class MirroringSessionHandler {
 
         // Initialize transfer state.
         var chunksNeeded = [Int: [Int: Data]]() // formatIndex -> [index: data]
-        var chunkHashes = [Int: [Int: String]]() // formatIndex -> [index: sha256]
-        var formatSizes = [Int: Int]()
-        var formatSha256 = [String: String]()
-        for (i, fmt) in sync.formats.enumerated() {
-            formatSizes[i] = fmt.size
-            formatSha256[fmt.mime] = fmt.sha256
-            if fmt.data != nil {
-                chunksNeeded[i] = [0: fmt.data!]
-                chunkHashes[i] = [0: fmt.sha256]
-            }
+        for (i, fmt) in sync.formats.enumerated() where fmt.data != nil {
+            chunksNeeded[i] = [0: fmt.data!]
         }
         clipboardTransfers[sync.clipId] = ClipboardTransferState(
             clipId: sync.clipId,
             formats: sync.formats,
-            total: sync.totalChunks,
-            receivedChunks: chunksNeeded,
-            chunkHashes: chunkHashes,
-            formatSizes: formatSizes,
-            formatSha256: formatSha256
+            chunkCounts: sync.chunkCounts,
+            receivedChunks: chunksNeeded
         )
-        os_log("MirroringSessionHandler: clipboard_sync received clip_id=%{public}@ origin=%{public}@ formats=%{public}d",
-               log: Self.log, type: .info, String(sync.clipId.prefix(8)), sync.origin, sync.formats.count)
+        os_log("MirroringSessionHandler: clipboard_sync received clip_id=%{public}@ origin=%{public}@ formats=%{public}d chunks=%{public}d",
+               log: Self.log, type: .info, String(sync.clipId.prefix(8)), sync.origin,
+               sync.formats.count, sync.chunkCounts.reduce(0, +))
+        if sync.chunkCounts.allSatisfy({ $0 == 0 }) {
+            finalizeClipboardTransfer(clipId: sync.clipId)
+        }
     }
 
     private func handleClipboardChunk(_ chunk: ClipboardChunk, from peerFingerprint: String) {
+        guard clipboardReceiveEnabled else { return }
         guard PairingViewModel.isValidDeviceIdentity(
             deviceId: chunk.deviceId,
             fingerprint: peerFingerprint
         ) else { return }
         guard var transfer = clipboardTransfers[chunk.clipId] else { return }
+        guard chunk.formatIndex >= 0,
+              chunk.formatIndex < transfer.formats.count,
+              chunk.total == transfer.chunkCounts[chunk.formatIndex],
+              chunk.index >= 0,
+              chunk.index < chunk.total,
+              transfer.formats[chunk.formatIndex].data == nil else {
+            os_log("MirroringSessionHandler: clipboard_chunk invalid metadata clip_id=%{public}@ format=%{public}d index=%{public}d/%{public}d",
+                   log: Self.log, type: .error, String(chunk.clipId.prefix(8)),
+                   chunk.formatIndex, chunk.index, chunk.total)
+            clipboardTransfers.removeValue(forKey: chunk.clipId)
+            return
+        }
         // Verify chunk hash.
         let computed = Data(chunk.data).sha256Hex()
         guard computed == chunk.sha256 else {
@@ -371,44 +399,55 @@ final class MirroringSessionHandler {
             return
         }
         transfer.receivedChunks[chunk.formatIndex, default: [:]][chunk.index] = chunk.data
-        transfer.chunkHashes[chunk.formatIndex, default: [:]][chunk.index] = chunk.sha256
+        clipboardTransfers[chunk.clipId] = transfer
+        finalizeClipboardTransfer(clipId: chunk.clipId)
+    }
 
-        // Check if all chunks for all formats are received.
+    private func finalizeClipboardTransfer(clipId: String) {
+        guard let transfer = clipboardTransfers[clipId] else { return }
         var allComplete = true
-        for (i, fmt) in transfer.formats.enumerated() {
-            if fmt.data == nil {
-                let received = transfer.receivedChunks[i] ?? [:]
-                guard received.count == transfer.total else { allComplete = false; break }
-            }
+        for (i, fmt) in transfer.formats.enumerated() where fmt.data == nil {
+            let received = transfer.receivedChunks[i] ?? [:]
+            guard received.count == transfer.chunkCounts[i] else { allComplete = false; break }
         }
-        guard allComplete else {
-            clipboardTransfers[chunk.clipId] = transfer
-            return
-        }
+        guard allComplete else { return }
 
-        // All chunks received: verify full-payload hash per format, then apply.
+        // Verify full-payload hashes per format, then apply.
         var finalData = [Int: Data]()
         for (i, fmt) in transfer.formats.enumerated() {
             if let inline = fmt.data {
+                guard inline.sha256Hex() == fmt.sha256 else {
+                    os_log("MirroringSessionHandler: clipboard inline hash mismatch clip_id=%{public}@",
+                           log: Self.log, type: .error, String(clipId.prefix(8)))
+                    clipboardTransfers.removeValue(forKey: clipId)
+                    return
+                }
                 finalData[i] = inline
             } else {
                 let received = transfer.receivedChunks[i] ?? [:]
+                let expectedChunks = transfer.chunkCounts[i]
                 var assembled = Data()
-                for idx in 0..<transfer.total {
+                for idx in 0..<expectedChunks {
                     guard let piece = received[idx] else { allComplete = false; break }
+                    guard assembled.count + piece.count <= fmt.size else {
+                        os_log("MirroringSessionHandler: clipboard size mismatch clip_id=%{public}@",
+                               log: Self.log, type: .error, String(clipId.prefix(8)))
+                        clipboardTransfers.removeValue(forKey: clipId)
+                        return
+                    }
                     assembled.append(piece)
                 }
                 guard allComplete else { break }
                 guard assembled.count == fmt.size else {
                     os_log("MirroringSessionHandler: clipboard size mismatch clip_id=%{public}@",
-                           log: Self.log, type: .error, String(chunk.clipId.prefix(8)))
-                    clipboardTransfers.removeValue(forKey: chunk.clipId)
+                           log: Self.log, type: .error, String(clipId.prefix(8)))
+                    clipboardTransfers.removeValue(forKey: clipId)
                     return
                 }
                 guard assembled.sha256Hex() == fmt.sha256 else {
                     os_log("MirroringSessionHandler: clipboard full hash mismatch clip_id=%{public}@",
-                           log: Self.log, type: .error, String(chunk.clipId.prefix(8)))
-                    clipboardTransfers.removeValue(forKey: chunk.clipId)
+                           log: Self.log, type: .error, String(clipId.prefix(8)))
+                    clipboardTransfers.removeValue(forKey: clipId)
                     return
                 }
                 finalData[i] = assembled
@@ -416,34 +455,29 @@ final class MirroringSessionHandler {
         }
         guard allComplete else { return }
 
-        // Echo key = sha256 of primary flavor only.
-        if let primaryData = finalData[0] {
-            let primaryHash = primaryData.sha256Hex()
-            lastRemoteClipHash = primaryHash
-        }
-
-        // Write to pasteboard.
+        // Write canonical types to the pasteboard.
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         for (i, fmt) in transfer.formats.enumerated() {
             guard let data = finalData[i] else { continue }
-            if fmt.mime == "text/plain" {
-                if let text = String(data: data, encoding: .utf8) {
-                    pasteboard.setString(text, forType: .string)
-                }
-            } else if fmt.mime == "text/html" {
-                pasteboard.setData(data, forType: NSPasteboard.PasteboardType(rawValue: "text/html"))
-            } else if fmt.mime == "image/png" {
+            switch fmt.mime {
+            case "text/plain":
+                pasteboard.setData(data, forType: .string)
+            case "text/html":
+                pasteboard.setData(data, forType: .html)
+            case "image/png":
                 pasteboard.setData(data, forType: .png)
+            default:
+                break
             }
         }
-        // Record the changeCount from clearContents() to suppress the local poll.
-        seenClipIds.insert(chunk.clipId)
-        lastRemoteClipHash = transfer.formats.first.map { $0.sha256 }
-        clipboardPoller?.suppressedChangeCount = NSPasteboard.general.changeCount
-        clipboardTransfers.removeValue(forKey: chunk.clipId)
-        os_log("MirroringSessionHandler: clipboard applied clip_id=%{public}@",
-               log: Self.log, type: .info, String(chunk.clipId.prefix(8)))
+        // Record the changeCount from the remote write to suppress the local poll.
+        seenClipIds.insert(clipId)
+        lastRemoteClipHash = finalData[0]?.sha256Hex()
+        clipboardPoller?.suppressedChangeCount = pasteboard.changeCount
+        clipboardTransfers.removeValue(forKey: clipId)
+        os_log("MirroringSessionHandler: clipboard applied clip_id=%{public}@ formats=%{public}d",
+               log: Self.log, type: .info, String(clipId.prefix(8)), transfer.formats.count)
     }
 
     // MARK: - Clipboard send
@@ -465,11 +499,8 @@ final class MirroringSessionHandler {
     /// Called by the poller when a local pasteboard change is detected.
     /// Applies echo suppression and rate limiting before sending.
     private func onLocalClipboardChange() {
-        guard clipboardSendEnabled, let peerFingerprint = pairedPeerFingerprint else { return }
-        guard PairingViewModel.isValidDeviceIdentity(
-            deviceId: "", // deviceId not known here; fingerprint check suffices
-            fingerprint: peerFingerprint
-        ) else { return }
+        guard clipboardSendEnabled else { return }
+        guard let peerFingerprint = pairedPeerFingerprint ?? clipboardTargetResolver?() else { return }
 
         // Rate limit.
         let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -493,34 +524,40 @@ final class MirroringSessionHandler {
 
         // Send header first.
         guard let headerText = SignalingEncoder.encode(sync) else { return }
-        onSendClipboard?(headerText)
+        onSendClipboard?(headerText, peerFingerprint)
 
         // Send chunks.
         for chunk in chunks {
             guard let chunkText = SignalingEncoder.encode(chunk) else { continue }
-            onSendClipboard?(chunkText)
+            onSendClipboard?(chunkText, peerFingerprint)
         }
 
         // Record sent clip for echo suppression.
         seenClipIds.insert(clipId)
         lastClipboardSendMs = now
         lastRemoteClipHash = primaryHash
-        os_log("MirroringSessionHandler: clipboard sent clip_id=%{public}@ origin=%{public}@ chunks=%{public}d",
-               log: Self.log, type: .info, String(clipId.prefix(8)), origin, chunks.count)
+        os_log("MirroringSessionHandler: clipboard sent clip_id=%{public}@ origin=%{public}@ formats=%{public}d chunks=%{public}d",
+               log: Self.log, type: .info, String(clipId.prefix(8)), origin,
+               sync.formats.count, chunks.count)
     }
 
-    /// Toggle clipboard send/receive on this Mac. When first enabled, requests
-    /// pasteboard access on macOS 26 if needed.
-    func setClipboardEnabled(_ enabled: Bool) {
+    /// Toggle Mac-to-phone clipboard sending. When enabled, requests pasteboard
+    /// access on macOS 26 if needed.
+    func setClipboardSendEnabled(_ enabled: Bool) {
         clipboardSendEnabled = enabled
         clipboardPoller?.isEnabled = enabled
         if enabled {
-            // Request pasteboard access by reading once.
             _ = readPasteboardSnapshot()
         }
     }
 
-    var clipboardSendEnabled: Bool = false
+    /// Toggle phone-to-Mac clipboard receiving.
+    func setClipboardReceiveEnabled(_ enabled: Bool) {
+        clipboardReceiveEnabled = enabled
+        if !enabled {
+            clipboardTransfers.removeAll()
+        }
+    }
 
     private func makeReceiver(peerFingerprint: String) -> MirroringSessionReceiver {
         let created = MirroringSessionReceiver()
@@ -695,15 +732,10 @@ final class MirroringSessionHandler {
 private struct ClipboardTransferState {
     let clipId: String
     let formats: [ClipboardFormat]
-    let total: Int
+    /// Per-format expected chunk count; 0 for inline formats.
+    let chunkCounts: [Int]
     /// formatIndex -> [chunkIndex: data]
     var receivedChunks: [Int: [Int: Data]]
-    /// formatIndex -> [chunkIndex: sha256]
-    var chunkHashes: [Int: [Int: String]]
-    /// formatIndex -> expected size
-    let formatSizes: [Int: Int]
-    /// mime -> expected sha256
-    let formatSha256: [String: String]
 }
 
 /// SHA-256 hex digest of Data.

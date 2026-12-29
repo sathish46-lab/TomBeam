@@ -167,6 +167,21 @@ private fun requireIntInRange(obj: Json.Obj, name: String, min: Int, max: Int): 
     if (v < min || v > max) throw JsonException("field '$name' out of range")
     return v
 }
+private fun requireIntArrayInRange(
+    obj: Json.Obj, name: String, count: Int, min: Int, max: Int
+): List<Int> {
+    val raw = obj.map[name] ?: throw JsonException("missing field '$name'")
+    if (raw !is Json.Arr) throw JsonException("field '$name' must be an array")
+    if (raw.list.size != count) throw JsonException("field '$name' must have $count entries")
+    return raw.list.map { item ->
+        if (item !is Json.Num) throw JsonException("field '$name' must contain integers")
+        val v = item.n
+        if (v != v.toInt().toDouble() || v < min.toDouble() || v > max.toDouble()) {
+            throw JsonException("field '$name' entry out of range")
+        }
+        v.toInt()
+    }
+}
 private fun requireLongInRange(obj: Json.Obj, name: String, min: Long, max: Long): Long {
     val v = requireNumber(obj, name)
     if (v != Math.floor(v) || v < min.toDouble() || v > max.toDouble())
@@ -344,7 +359,7 @@ data class ClipboardSync(
     val clipId: String,
     val origin: String,
     val formats: List<ClipboardFormat>,
-    val totalChunks: Int,
+    val chunkCounts: List<Int>,
 ) : SignalingMessage
 
 data class ClipboardChunk(
@@ -389,11 +404,18 @@ private val failureCodes = setOf(
 private val keyframeReasons = setOf("packet_loss", "decode_error", "quality_change", "startup")
 private val sessionIdPattern = "^[A-Za-z0-9_-]{8,64}$".toRegex()
 private val clipboardMimes = setOf("text/plain", "text/html", "image/png")
+private val clipboardOrigins = setOf("android", "macos")
+private const val clipboardMaxFormats = 3
 private val clipboardMaxTextBytes = 1_048_576L
 private val clipboardMaxImageBytes = 10_485_760L
 private val clipboardInlineMaxBytes = 262_144L
 private val clipboardMaxChunkBytes = 65_536L
 private val uuidPattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$".toRegex()
+
+private fun expectedChunkCount(size: Int): Int {
+    if (size <= 0) return 0
+    return ((size.toLong() + clipboardMaxChunkBytes - 1) / clipboardMaxChunkBytes).toInt()
+}
 
 private fun parseVideoParams(obj: Json.Obj): VideoParams {
     requireNoExtraFields(obj, setOf(
@@ -630,15 +652,11 @@ object ProtocolParser {
         requireVersion(obj)
         requireDeviceId(obj)
         requireNoExtraFields(obj, setOf(
-            "type", "version", "device_id", "session_id", "clip_id", "origin", "formats", "total_chunks"
+            "type", "version", "device_id", "session_id", "clip_id", "origin", "formats", "chunk_counts"
         ))
         val clipId = requireString(obj, "clip_id")
         if (!uuidPattern.matches(clipId)) throw JsonException("invalid clip_id")
-        val origin = requireString(obj, "origin")
-        if (!clipboardMimes.contains(origin) && origin != "android" && origin != "macos") {
-            throw JsonException("invalid origin '$origin'")
-        }
-        if (origin != "android" && origin != "macos") throw JsonException("invalid origin '$origin'")
+        val origin = requireEnum(obj, "origin", clipboardOrigins)
         val sessionId: String? = if (obj.map.containsKey("session_id")) {
             val v = requireString(obj, "session_id")
             if (!sessionIdPattern.matches(v)) throw JsonException("invalid session_id")
@@ -647,14 +665,17 @@ object ProtocolParser {
         val formatsObj = obj.map["formats"] ?: throw JsonException("missing field 'formats'")
         if (formatsObj !is Json.Arr) throw JsonException("field 'formats' must be an array")
         val formatsList = formatsObj.list
-        if (formatsList.isEmpty() || formatsList.size > 4) throw JsonException("invalid formats length")
-        var primarySeen = false
-        val formats = formatsList.mapIndexed { i, fmt ->
+        if (formatsList.isEmpty() || formatsList.size > clipboardMaxFormats) {
+            throw JsonException("invalid formats length")
+        }
+        val seenMimes = mutableSetOf<String>()
+        val formats = formatsList.map { fmt ->
             val fmtObj = requireObject(fmt)
             requireNoExtraFields(fmtObj, setOf("mime", "size", "sha256", "data"))
             val mime = requireString(fmtObj, "mime")
-            if (!clipboardMimes.contains(mime)) throw JsonException("invalid mime '$mime'")
-            if (i == 0) primarySeen = true
+            if (!clipboardMimes.contains(mime) || !seenMimes.add(mime)) {
+                throw JsonException("invalid or duplicate mime '$mime'")
+            }
             val size = requireInt(fmtObj, "size")
             val mimeCap = if (mime == "image/png") clipboardMaxImageBytes else clipboardMaxTextBytes
             if (size < 0 || size > mimeCap) throw JsonException("size out of range for $mime")
@@ -662,15 +683,35 @@ object ProtocolParser {
             if (!fingerprintPattern.matches(sha256)) throw JsonException("invalid sha256")
             var data: ByteArray? = null
             if (fmtObj.map.containsKey("data")) {
+                if (mime == "image/png") throw JsonException("image/png must be chunked")
                 if (size > clipboardInlineMaxBytes) throw JsonException("data too large for inline")
                 val dataStr = requireString(fmtObj, "data")
-                data = Base64.getDecoder().decode(dataStr)
-                if (data == null || data.size != size) throw JsonException("invalid data")
+                data = try {
+                    Base64.getDecoder().decode(dataStr)
+                } catch (e: IllegalArgumentException) {
+                    throw JsonException("invalid data")
+                }
+                if (data.size != size) throw JsonException("invalid data")
             }
             ClipboardFormat(mime = mime, size = size, sha256 = sha256, data = data)
         }
-        if (!primarySeen) throw JsonException("formats must have at least one entry")
-        val totalChunks = requireIntInRange(obj, "total_chunks", 0, 10000)
+        val chunkCounts = requireIntArrayInRange(
+            obj, "chunk_counts", formats.size, 0, 10_000
+        )
+        var totalChunks = 0
+        for (i in formats.indices) {
+            val fmt = formats[i]
+            if (fmt.data != null) {
+                if (chunkCounts[i] != 0) throw JsonException("inline format must have 0 chunks")
+            } else {
+                val expected = expectedChunkCount(fmt.size)
+                if (fmt.size <= 0 || chunkCounts[i] != expected) {
+                    throw JsonException("chunk count does not match format size")
+                }
+                totalChunks += chunkCounts[i]
+            }
+        }
+        if (totalChunks > 10_000) throw JsonException("too many chunks")
         return ClipboardSync(
             version = VERSION,
             deviceId = requireString(obj, "device_id"),
@@ -678,7 +719,7 @@ object ProtocolParser {
             clipId = clipId,
             origin = origin,
             formats = formats,
-            totalChunks = totalChunks,
+            chunkCounts = chunkCounts,
         )
     }
 
@@ -692,7 +733,7 @@ object ProtocolParser {
         ))
         val clipId = requireString(obj, "clip_id")
         if (!uuidPattern.matches(clipId)) throw JsonException("invalid clip_id")
-        val formatIndex = requireIntInRange(obj, "format_index", 0, 3)
+        val formatIndex = requireIntInRange(obj, "format_index", 0, clipboardMaxFormats - 1)
         val index = requireIntInRange(obj, "index", 0, 9999)
         val total = requireIntInRange(obj, "total", 1, 10000)
         if (index >= total) throw JsonException("index out of range")
