@@ -154,8 +154,26 @@ final class USBDeviceManagerTest: XCTestCase {
         XCTAssertEqual(parsed[0].serial, "adb-0008634A8000305-zO0yC3._adb-tls-connect._tcp")
         XCTAssertEqual(parsed[0].state, "device")
         XCTAssertFalse(parsed[0].isUsb)
+        XCTAssertEqual(parsed[0].model, "A142P")
         XCTAssertEqual(parsed[1].serial, "R58M12ABCDE")
         XCTAssertTrue(parsed[1].isUsb)
+        XCTAssertEqual(parsed[1].model, "test")
+    }
+
+    func testUSBModelIsCollectedAndMatchedToPairedDeviceName() {
+        mock = MockAdbClient()
+        manager = USBDeviceManager(adbPath: "/fake/adb", client: mock)
+        manager.startTracking()
+        waitFor { self.mock.trackHandler != nil }
+
+        mock.simulate(serial: "R58M12ABCDE", state: .device, model: "A142P")
+        waitFor { self.manager.devices.contains { $0.serial == "R58M12ABCDE" && $0.model == "A142P" } }
+
+        XCTAssertTrue(USBDeviceManager.isSameDevice(usbModel: "A142P", pairedName: "a142p"))
+        XCTAssertTrue(USBDeviceManager.isSameDevice(usbModel: " A142P ", pairedName: "A142P"))
+        XCTAssertFalse(USBDeviceManager.isSameDevice(usbModel: "A142P", pairedName: "Other"))
+        XCTAssertFalse(USBDeviceManager.isSameDevice(usbModel: nil, pairedName: "A142P"))
+        XCTAssertFalse(USBDeviceManager.isSameDevice(usbModel: "", pairedName: "A142P"))
     }
 
     func testTrackDevicesParserHandlesLengthPrefixedFrames() {
@@ -207,6 +225,7 @@ final class MockAdbClient: AdbClient {
     private(set) var reverseCalls: [String] = []
     private(set) var reverseRemoveCalls: [String] = []
     private(set) var trackDeviceEvents: [(String, USBDeviceManager.AdbDeviceState)] = []
+    private var models: [String: String] = [:]
     var trackHandler: ((String, USBDeviceManager.AdbDeviceState) -> Void)?
 
     func runTrackDevices(adbPath: String,
@@ -226,14 +245,17 @@ final class MockAdbClient: AdbClient {
         return true
     }
 
-    func runDevices(adbPath: String) -> [(serial: String, state: String, isUsb: Bool)] {
-        trackDeviceEvents.compactMap { (serial, state) -> (serial: String, state: String, isUsb: Bool)? in
+    func runDevices(adbPath: String) -> [(serial: String, state: String, isUsb: Bool, model: String?)] {
+        trackDeviceEvents.compactMap { (serial, state) -> (serial: String, state: String, isUsb: Bool, model: String?)? in
             guard state == .device else { return nil }
-            return (serial, "device", USBDeviceManager.isUSBTransport(serial: serial))
+            return (serial, "device", USBDeviceManager.isUSBTransport(serial: serial), models[serial])
         }
     }
 
-    func simulate(serial: String, state: USBDeviceManager.AdbDeviceState) {
+    func simulate(serial: String, state: USBDeviceManager.AdbDeviceState, model: String? = nil) {
+        if let model {
+            models[serial] = model
+        }
         trackDeviceEvents.append((serial, state))
         trackHandler?(serial, state)
     }

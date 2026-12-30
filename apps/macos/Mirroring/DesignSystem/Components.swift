@@ -192,6 +192,7 @@ struct DeviceCardView: View {
     let actionTitle: String?
     let action: () -> Void
     var phase: String? = nil
+    var transports: [String] = []
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -213,8 +214,13 @@ struct DeviceCardView: View {
                 Text(meta)
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
-                StatusBadgeView(label: statusLabel, tone: statusTone)
-                    .padding(.top, 2)
+                HStack(spacing: 6) {
+                    StatusBadgeView(label: statusLabel, tone: statusTone)
+                    ForEach(transports, id: \.self) { transport in
+                        StatusBadgeView(label: transport, tone: .success)
+                    }
+                }
+                .padding(.top, 2)
             }
             Spacer(minLength: 8)
             if let actionTitle {

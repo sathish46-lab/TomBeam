@@ -5,6 +5,7 @@ struct RootView: View {
     @State private var selection: SidebarItem? = .devices
     @EnvironmentObject private var pairingViewModel: PairingViewModel
     @EnvironmentObject private var usbManager: USBDeviceManager
+    @EnvironmentObject private var phonePresence: PhonePresenceDiscovery
     @Environment(\.openWindow) private var openWindow
     @Environment(\.palette) private var palette
 
@@ -36,7 +37,8 @@ struct RootView: View {
                 onOpenMirroringWindow: openMirroringWindow,
                 onRetry: {},
                 usbDevices: usbManager.devices,
-                reverseTunnelActive: usbManager.reverseTunnelActive
+                reverseTunnelActive: usbManager.reverseTunnelActive,
+                wifiDeviceIds: phonePresence.presentDeviceIds
             )
         case .resolutions:
             ResolutionsView()

@@ -33,6 +33,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mirroring.android.discovery.DiscoveredService
 import com.mirroring.android.discovery.NsdDiscovery
+import com.mirroring.android.discovery.PhonePresence
+import com.mirroring.android.domain.CertificateStore
 import com.mirroring.android.domain.DiscoveredMac
 import com.mirroring.android.domain.PairedDevice
 import com.mirroring.android.domain.PairingTargetResolver
@@ -87,6 +89,7 @@ fun MirroringApp() {
         val navController = rememberNavController()
         val pairViewModel = remember { PairingViewModel.create(context) }
         val discovery = remember { NsdDiscovery(context) }
+        val phonePresence = remember { PhonePresence(context) }
         val services = remember { mutableStateMapOf<String, DiscoveredService>() }
         val usbTunnelManager = remember { UsbTunnelManager() }
         var usbSignalingHost by remember { mutableStateOf<String?>(null) }
@@ -117,6 +120,16 @@ fun MirroringApp() {
                 }
             }
             onDispose { discovery.shutdown() }
+        }
+
+        DisposableEffect(phonePresence) {
+            scope.launch {
+                val deviceId = withContext(Dispatchers.IO) {
+                    CertificateStore.ensureKeyPair(context.applicationContext)
+                }
+                phonePresence.start(deviceId)
+            }
+            onDispose { phonePresence.stop() }
         }
 
         // Wi-Fi recovery: when the network returns, re-offer if a session was

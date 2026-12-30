@@ -24,6 +24,7 @@ final class USBDeviceManager: NSObject, ObservableObject {
         let serial: String
         let state: AdbDeviceState
         var reverseTunnelActive: Bool
+        var model: String? = nil
     }
 
     enum AdbDeviceState: String, Equatable {
@@ -157,15 +158,24 @@ final class USBDeviceManager: NSObject, ObservableObject {
         return nil
     }
 
-    private func isUSBDevice(serial: String) -> Bool {
-        guard let adbPath else { return Self.isUSBTransport(serial: serial) }
+    private func deviceInfo(for serial: String) -> (isUsb: Bool, model: String?) {
+        guard let adbPath else { return (Self.isUSBTransport(serial: serial), nil) }
         let devices = client.runDevices(adbPath: adbPath)
         if let match = devices.first(where: {
             $0.serial == serial || serial.hasSuffix($0.serial) || $0.serial.hasSuffix(serial)
         }) {
-            return match.isUsb
+            return (match.isUsb, match.model)
         }
-        return Self.isUSBTransport(serial: serial)
+        return (Self.isUSBTransport(serial: serial), nil)
+    }
+
+    /// A phone paired with the Mac stores the Android `Build.MODEL` as its name,
+    /// which matches the `model:` field from `adb devices -l`.
+    static func isSameDevice(usbModel: String?, pairedName: String) -> Bool {
+        guard let usbModel = usbModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !usbModel.isEmpty else { return false }
+        let name = pairedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.isEmpty && usbModel.compare(name, options: .caseInsensitive) == .orderedSame
     }
 
     private func applyDeviceEvent(serial: String, state: AdbDeviceState) {
@@ -173,11 +183,11 @@ final class USBDeviceManager: NSObject, ObservableObject {
                log: Self.log, type: .info, serial, state.rawValue)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let isUSB = self.isUSBDevice(serial: serial)
+            let info = self.deviceInfo(for: serial)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.devices.removeAll { $0.serial == serial }
-                guard isUSB else {
+                guard info.isUsb else {
                     os_log("USBDeviceManager: ignoring non-USB adb transport serial=%{public}@",
                            log: Self.log, type: .info, serial)
                     if state == .device {
@@ -188,7 +198,7 @@ final class USBDeviceManager: NSObject, ObservableObject {
                     return
                 }
                 let device = USBDevice(id: serial, serial: serial, state: state,
-                                       reverseTunnelActive: false)
+                                       reverseTunnelActive: false, model: info.model)
                 self.devices.append(device)
                 switch state {
                 case .device:
@@ -239,7 +249,7 @@ protocol AdbClient: AnyObject {
     func runReverseRemove(adbPath: String, serial: String, port: Int) -> Bool
     /// Returns device entries from `adb devices -l`, with `isUsb` reflecting
     /// whether the transport is a physical USB bus (not wireless debugging).
-    func runDevices(adbPath: String) -> [(serial: String, state: String, isUsb: Bool)]
+    func runDevices(adbPath: String) -> [(serial: String, state: String, isUsb: Bool, model: String?)]
 }
 
 /// Parses the length-prefixed `adb track-devices` stream:
@@ -363,14 +373,14 @@ final class DefaultAdbClient: AdbClient {
         }
     }
 
-    func runDevices(adbPath: String) -> [(serial: String, state: String, isUsb: Bool)] {
+    func runDevices(adbPath: String) -> [(serial: String, state: String, isUsb: Bool, model: String?)] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: adbPath)
         process.arguments = ["devices", "-l"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
-        var result: [(serial: String, state: String, isUsb: Bool)] = []
+        var result: [(serial: String, state: String, isUsb: Bool, model: String?)] = []
         do {
             try process.run()
             process.waitUntilExit()
@@ -385,8 +395,8 @@ final class DefaultAdbClient: AdbClient {
 
     /// Parses `adb devices -l` output. Fields are space- or tab-separated:
     /// `serial state [product:... model:... device:... transport_id:N]`.
-    static func parseDevicesListing(_ text: String) -> [(serial: String, state: String, isUsb: Bool)] {
-        var result: [(serial: String, state: String, isUsb: Bool)] = []
+    static func parseDevicesListing(_ text: String) -> [(serial: String, state: String, isUsb: Bool, model: String?)] {
+        var result: [(serial: String, state: String, isUsb: Bool, model: String?)] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
@@ -397,7 +407,10 @@ final class DefaultAdbClient: AdbClient {
             let serial = String(parts[0])
             let state = String(parts[1])
             let details = parts.dropFirst(2).map(String.init)
-            result.append((serial, state, USBDeviceManager.isUSBTransport(serial: serial, detailTokens: details)))
+            let model = details.first(where: { $0.hasPrefix("model:") })
+                .map { String($0.dropFirst("model:".count)) }
+            let isUsb = USBDeviceManager.isUSBTransport(serial: serial, detailTokens: details)
+            result.append((serial, state, isUsb, model))
         }
         return result
     }

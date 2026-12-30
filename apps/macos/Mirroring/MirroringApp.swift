@@ -916,7 +916,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct MirroringApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var services = AppServices(
-        enableServer: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        enableServer: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+        enablePresenceDiscovery: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
     )
 
     var body: some Scene {
@@ -929,6 +930,7 @@ struct MirroringApp: App {
         .windowResizability(.contentMinSize)
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)
+        .environmentObject(services.phonePresence)
         .environment(services.sessionHandler)
 
         Window("Mirroring", id: "mirroring") {
@@ -937,6 +939,7 @@ struct MirroringApp: App {
         }
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)
+        .environmentObject(services.phonePresence)
         .environment(services.sessionHandler)
         .defaultSize(width: 900, height: 600)
         .defaultPosition(.center)
@@ -951,6 +954,7 @@ struct MirroringApp: App {
         }
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)
+        .environmentObject(services.phonePresence)
         .environment(services.sessionHandler)
         .defaultSize(width: 560, height: 520)
         .defaultPosition(.center)

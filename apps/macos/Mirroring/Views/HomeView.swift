@@ -7,6 +7,7 @@ struct HomeView: View {
     let onRetry: () -> Void
     let usbDevices: [USBDeviceManager.USBDevice]
     let reverseTunnelActive: Bool
+    let wifiDeviceIds: Set<String>
     @Environment(\.palette) private var palette
 
     init(state: HomeUiState,
@@ -14,13 +15,15 @@ struct HomeView: View {
          onOpenMirroringWindow: @escaping () -> Void,
          onRetry: @escaping () -> Void,
          usbDevices: [USBDeviceManager.USBDevice] = [],
-         reverseTunnelActive: Bool = false) {
+         reverseTunnelActive: Bool = false,
+         wifiDeviceIds: Set<String> = []) {
         self.state = state
         self.onPair = onPair
         self.onOpenMirroringWindow = onOpenMirroringWindow
         self.onRetry = onRetry
         self.usbDevices = usbDevices
         self.reverseTunnelActive = reverseTunnelActive
+        self.wifiDeviceIds = wifiDeviceIds
     }
 
     var body: some View {
@@ -37,12 +40,20 @@ struct HomeView: View {
         return []
     }
 
+    private var unmatchedUsbDevices: [USBDeviceManager.USBDevice] {
+        usbDevices.filter { usbDevice in
+            !pairedDevices.contains { paired in
+                USBDeviceManager.isSameDevice(usbModel: usbDevice.model, pairedName: paired.name)
+            }
+        }
+    }
+
     private var centersContent: Bool {
         switch state {
         case .loading, .error:
             return true
         case .empty, .connected:
-            return pairedDevices.isEmpty && usbDevices.isEmpty
+            return pairedDevices.isEmpty && unmatchedUsbDevices.isEmpty
         }
     }
 
@@ -64,7 +75,7 @@ struct HomeView: View {
                 primaryAction: onRetry
             )
         case .empty, .connected:
-            if pairedDevices.isEmpty && usbDevices.isEmpty {
+            if pairedDevices.isEmpty && unmatchedUsbDevices.isEmpty {
                 StateMessageView(
                     systemImage: "iphone",
                     title: "No devices yet",
@@ -84,24 +95,27 @@ struct HomeView: View {
                 sectionHeader(title: "Paired devices", systemImage: "iphone")
                 LazyVStack(spacing: 12) {
                     ForEach(pairedDevices) { device in
+                        let transports = transports(for: device)
+                        let connected = !transports.isEmpty
                         DeviceCardView(
                             name: device.name,
-                            meta: "Android phone • Paired",
-                            statusLabel: statusLabel(for: device.status),
-                            statusTone: device.status == .offline || device.status == .paired ? .neutral : .success,
+                            meta: "Android phone",
+                            statusLabel: connected ? "Connected" : statusLabel(for: device.status),
+                            statusTone: connected ? .success : (device.status == .offline || device.status == .paired ? .neutral : .success),
                             actionTitle: "Open mirroring window",
-                            action: onOpenMirroringWindow
+                            action: onOpenMirroringWindow,
+                            transports: transports
                         )
                     }
                 }
             }
 
-            if !usbDevices.isEmpty {
+            if !unmatchedUsbDevices.isEmpty {
                 sectionHeader(title: "USB devices", systemImage: "cable.connector")
                 LazyVStack(spacing: 12) {
-                    ForEach(usbDevices) { device in
+                    ForEach(unmatchedUsbDevices) { device in
                         DeviceCardView(
-                            name: "Android phone",
+                            name: device.model ?? "Android phone",
                             meta: "USB • \(device.serial)",
                             statusLabel: usbStatusLabel(for: device),
                             statusTone: (device.state == .device && device.reverseTunnelActive) ? .success : .neutral,
@@ -151,6 +165,19 @@ struct HomeView: View {
         case .paired:
             return "Paired"
         }
+    }
+
+    private func transports(for device: DeviceSummary) -> [String] {
+        var result: [String] = []
+        if wifiDeviceIds.contains(device.id.lowercased()) {
+            result.append("Wi-Fi")
+        }
+        if usbDevices.contains(where: {
+            $0.state == .device && USBDeviceManager.isSameDevice(usbModel: $0.model, pairedName: device.name)
+        }) {
+            result.append("USB")
+        }
+        return result
     }
 
     private func usbStatusLabel(for device: USBDeviceManager.USBDevice) -> String {

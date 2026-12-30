@@ -57,6 +57,7 @@ targets:
         NSLocalNetworkUsageDescription: "Mirroring uses your local network to find and connect to your Android phone. Nothing leaves your Wi-Fi network."
         NSBonjourServices:
           - _mirroring._tcp
+          - _mirroring-phone._tcp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
 

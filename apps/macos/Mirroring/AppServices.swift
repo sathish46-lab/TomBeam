@@ -11,6 +11,7 @@ final class AppServices: ObservableObject {
     let pairingViewModel: PairingViewModel
     let usbManager: USBDeviceManager
     let sessionHandler: MirroringSessionHandler
+    let phonePresence: PhonePresenceDiscovery
     let serverPort: Int
 
     private(set) var tlsServer: TLSServer?
@@ -21,6 +22,7 @@ final class AppServices: ObservableObject {
         port: Int = TLSServer.defaultPort,
         enableUSBDiscovery: Bool = true,
         enableServer: Bool = true,
+        enablePresenceDiscovery: Bool = false,
         identity: SecIdentity? = nil,
         macDeviceId: String? = nil
     ) {
@@ -38,10 +40,12 @@ final class AppServices: ObservableObject {
         }
         let handler = MirroringSessionHandler()
         let usb = USBDeviceManager(discoveryEnabled: enableUSBDiscovery)
+        let presence = PhonePresenceDiscovery(enabled: enablePresenceDiscovery)
 
         self.pairingViewModel = pairing
         self.sessionHandler = handler
         self.usbManager = usb
+        self.phonePresence = presence
         self.serverPort = port
 
         handler.onAnswer = { [weak self] answer, peerFingerprint in
@@ -112,6 +116,7 @@ final class AppServices: ObservableObject {
         tlsServer?.stop()
         tlsServer = nil
         usbManager.stopTracking()
+        phonePresence.stop()
     }
 
     var boundPort: UInt16 { tlsServer?.port ?? 0 }
