@@ -7,32 +7,60 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ext.SdkExtensions
 import android.util.Log
+import java.net.ServerSocket
 
 /**
  * Advertises this phone's presence on the local Wi-Fi network so the Mac can
- * mark paired devices as reachable over Wi-Fi. The Mac only reads the service
- * instance and its `device_id` TXT record; it never connects to the SRV port.
+ * mark paired devices as reachable over Wi-Fi. A real listening socket backs
+ * the advertised port so the Mac can verify reachability and drop the badge
+ * quickly when Wi-Fi is turned off or the app stops.
  */
 class PhonePresence(private val context: Context) {
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private var listener: NsdManager.RegistrationListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var serverSocket: ServerSocket? = null
+    @Volatile private var accepting = false
+    private var acceptThread: Thread? = null
 
     fun start(deviceId: String) {
         if (listener != null) return
+        val socket = try {
+            ServerSocket(0)
+        } catch (e: Exception) {
+            Log.w(TAG, "could not open presence socket: ${e.message}")
+            return
+        }
+        serverSocket = socket
+        accepting = true
+        acceptThread = Thread({
+            while (accepting) {
+                try {
+                    socket.accept().close()
+                } catch (e: Exception) {
+                    if (accepting) Log.w(TAG, "accept failed: ${e.message}")
+                    break
+                }
+            }
+        }, "PhonePresenceAccept").apply {
+            isDaemon = true
+            start()
+        }
+
+        val advertisedPort = socket.localPort
         val info = NsdServiceInfo().apply {
             serviceName = SERVICE_NAME
             serviceType = SERVICE_TYPE
-            port = PRESENCE_PORT
+            port = advertisedPort
             setAttribute("device_id", deviceId)
         }
         val registrationListener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
-                Log.i(TAG, "registered name=${serviceInfo.serviceName} type=${serviceInfo.serviceType} id=$deviceId")
+                Log.i(TAG, "registered name=${serviceInfo.serviceName} port=$advertisedPort id=$deviceId")
             }
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                Log.w(TAG, "registration failed name=${serviceInfo.serviceName} type=${serviceInfo.serviceType} error=$errorCode")
+                Log.w(TAG, "registration failed name=${serviceInfo.serviceName} error=$errorCode")
             }
 
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
@@ -51,19 +79,33 @@ class PhonePresence(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "registerService threw: ${e.message}")
             listener = null
+            stopSocket()
             releaseMulticastLock()
         }
     }
 
     fun stop() {
-        val active = listener ?: return
+        val active = listener
         listener = null
-        try {
-            nsdManager.unregisterService(active)
-        } catch (e: Exception) {
-            Log.w(TAG, "unregisterService threw: ${e.message}")
+        if (active != null) {
+            try {
+                nsdManager.unregisterService(active)
+            } catch (e: Exception) {
+                Log.w(TAG, "unregisterService threw: ${e.message}")
+            }
         }
+        stopSocket()
         releaseMulticastLock()
+    }
+
+    private fun stopSocket() {
+        accepting = false
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+        }
+        serverSocket = null
+        acceptThread = null
     }
 
     private fun acquireMulticastLock() {
@@ -86,6 +128,5 @@ class PhonePresence(private val context: Context) {
         private const val TAG = "PhonePresence"
         const val SERVICE_TYPE = "_mirroring-phone._tcp"
         private const val SERVICE_NAME = "Mirroring Phone"
-        private const val PRESENCE_PORT = 18082
     }
 }

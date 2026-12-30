@@ -150,10 +150,12 @@ struct StatusBadgeView: View {
                 .accessibilityHidden(true)
             Text(label)
                 .font(.mirroringCaption.weight(.medium))
+                .lineLimit(1)
         }
         .foregroundStyle(textColor)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
+        .fixedSize(horizontal: true, vertical: false)
         .background(
             tint.opacity(0.16),
             in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
@@ -195,6 +197,14 @@ struct DeviceCardView: View {
     var transports: [String] = []
     @Environment(\.palette) private var palette
 
+    private var inlineTransports: [String] {
+        transports.filter { $0 != "USB" }
+    }
+
+    private var stackedTransports: [String] {
+        transports.filter { $0 == "USB" }
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
@@ -214,9 +224,14 @@ struct DeviceCardView: View {
                 Text(meta)
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
-                HStack(spacing: 6) {
-                    StatusBadgeView(label: statusLabel, tone: statusTone)
-                    ForEach(transports, id: \.self) { transport in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        StatusBadgeView(label: statusLabel, tone: statusTone)
+                        ForEach(inlineTransports, id: \.self) { transport in
+                            StatusBadgeView(label: transport, tone: .success)
+                        }
+                    }
+                    ForEach(stackedTransports, id: \.self) { transport in
                         StatusBadgeView(label: transport, tone: .success)
                     }
                 }
