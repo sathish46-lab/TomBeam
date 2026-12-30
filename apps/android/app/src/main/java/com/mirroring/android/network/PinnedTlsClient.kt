@@ -116,17 +116,9 @@ class PinnedTlsClient private constructor(
 
     @Synchronized
     fun sendText(text: String) {
-        val out = output ?: throw IOException("not connected")
         val payload = text.toByteArray(java.nio.charset.StandardCharsets.UTF_8)
         if (payload.size > MAX_MESSAGE_BYTES) throw IOException("message too large")
-        val maskKey = ByteArray(4)
-        SecureRandom().nextBytes(maskKey)
-        val masked = ByteArray(payload.size)
-        for (i in payload.indices) {
-            masked[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
-        }
-        out.write(encodeTextFrame(masked, maskKey))
-        out.flush()
+        sendFrame(opcode = 0x1, payload = payload, mask = true)
     }
 
     fun receiveText(): String? {
@@ -230,7 +222,7 @@ class PinnedTlsClient private constructor(
 
     /// Sends a WebSocket pong frame in reply to a ping.
     private fun sendPong(payload: ByteArray) {
-        sendFrame(opcode = 0xA, payload = payload, mask = false)
+        sendFrame(opcode = 0xA, payload = payload, mask = true)
     }
 
     /// Starts the keepalive scheduler: sends a ping every interval, closes if no pong.
@@ -313,14 +305,11 @@ class PinnedTlsClient private constructor(
         val out = output ?: throw IOException("not connected")
         if (payload.size > MAX_MESSAGE_BYTES) throw IOException("message too large")
         val maskKey = if (mask) ByteArray(4).apply { SecureRandom().nextBytes(this) } else null
-        val masked = if (mask) {
-            ByteArray(payload.size) { i -> (payload[i].toInt() xor (maskKey!![i % 4].toInt())).toByte() }
-        } else payload
-        out.write(encodeFrame(masked, maskKey, opcode))
+        out.write(encodeFrame(payload, maskKey, opcode))
         out.flush()
     }
 
-    private fun encodeFrame(payload: ByteArray, maskKey: ByteArray?, opcode: Int): ByteArray {
+    internal fun encodeFrame(payload: ByteArray, maskKey: ByteArray?, opcode: Int): ByteArray {
         val len = payload.size
         val hasMask = maskKey != null
         val lenBytes = when {
@@ -347,9 +336,6 @@ class PinnedTlsClient private constructor(
         } else payload
         return byteArrayOf((0x80 or opcode).toByte()) + lenBytes + maskPart + payloadPart
     }
-
-    private fun encodeTextFrame(payload: ByteArray, maskKey: ByteArray): ByteArray =
-        encodeFrame(payload, maskKey, 0x1)
 
     companion object {
         fun create(pinnedFingerprintSha256: String?): PinnedTlsClient =

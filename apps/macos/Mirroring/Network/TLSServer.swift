@@ -234,9 +234,21 @@ final class TLSServer {
                                   detail: String(describing: error), type: .error)
                 return connection.cancel()
             }
-            guard meta?.opcode == .text else {
+            guard let meta else {
+                // No WebSocket metadata means the peer closed the connection.
+                return connection.cancel()
+            }
+            if meta.opcode == .ping || meta.opcode == .pong {
+                self.receive(on: connection, fingerprint: fingerprint)
+                return
+            }
+            if meta.opcode == .close {
+                connection.cancel()
+                return
+            }
+            guard meta.opcode == .text else {
                 self.logRejection(.nonTextFrame, fingerprint: fingerprint,
-                                  detail: "opcode=\(String(describing: meta?.opcode))")
+                                  detail: "opcode=\(String(describing: meta.opcode))")
                 return connection.cancel()
             }
             guard let data, let text = String(data: data, encoding: .utf8) else {

@@ -9,19 +9,25 @@ import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.mirroring.android.discovery.NsdDiscovery
 import com.mirroring.android.domain.CertificateStore
+import com.mirroring.android.domain.PairedDevice
 import com.mirroring.android.domain.PairingStore
 import com.mirroring.android.network.ClipboardChunk
 import com.mirroring.android.network.ClipboardFormat
 import com.mirroring.android.network.ClipboardSync
 import com.mirroring.android.network.PinnedTlsClient
 import com.mirroring.android.network.ProtocolParser
+import com.mirroring.android.usb.UsbTunnelManager
 import java.util.Collections
 import java.util.HashMap
 import java.util.HashSet
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.text.toByteArray
 
 /// Reads the clipboard when the app gains focus and sends it to the Mac.
@@ -100,40 +106,86 @@ class ClipboardSender(private val context: Context) {
         // Fresh store so a device paired in this process is visible immediately.
         val device = PairingStore(context = context).pairedDevicesSnapshot.values.firstOrNull()
             ?: return
-        if (device.host.isEmpty() || device.port == 0) {
-            Log.w(TAG, "No Mac host/port stored for clipboard; pair again")
-            return
+        val candidates = mutableListOf<Pair<String, Int>>()
+        val usbHost = UsbTunnelManager().signalingHost()
+        if (usbHost.isNotEmpty()) {
+            candidates.add(usbHost to UsbTunnelManager.TLS_SERVER_PORT)
         }
-        val fingerprint = device.fingerprint
-        Log.i(TAG, "ClipboardSender: connecting to ${device.host}:${device.port}")
-        tlsClient = PinnedTlsClient.createWithClientCert(
-            fingerprint.takeIf { it.isNotEmpty() },
+        if (device.host.isNotEmpty() && device.port > 0 && !UsbTunnelManager.isLoopback(device.host)) {
+            candidates.add(device.host to device.port)
+        }
+        for ((host, port) in candidates) {
+            if (attemptConnect(device, host, port)) return
+        }
+        // Stored host may be a USB loopback address or a stale Wi-Fi IP. Discover
+        // the Mac on the current LAN and retry over Wi-Fi.
+        val discovered = discoverMac(device.deviceId)
+        if (discovered != null && !candidates.contains(discovered)) {
+            if (attemptConnect(device, discovered.first, discovered.second)) return
+        }
+        mainHandler.post {
+            Log.w(TAG, "Clipboard: cannot reach Mac for clipboard sync")
+        }
+    }
+
+    private fun attemptConnect(device: PairedDevice, host: String, port: Int): Boolean {
+        Log.i(TAG, "ClipboardSender: connecting to $host:$port")
+        val client = PinnedTlsClient.createWithClientCert(
+            device.fingerprint.takeIf { it.isNotEmpty() },
             CertificateStore.keyManagers(),
         )
-        tlsClient!!.setReceiveCallback { text ->
+        client.setReceiveCallback { text ->
             handleIncomingClipboard(text)
         }
-        tlsClient!!.setClosedCallback {
+        client.setClosedCallback {
             Log.w(TAG, "ClipboardSender: TLS connection closed")
-            connected = false
-            tlsClient = null
-        }
-        try {
-            tlsClient!!.connect(device.host, device.port)
-            tlsClient!!.startReceiving()
-            connected = true
-            Log.i(TAG, "ClipboardSender: connected to ${device.host}:${device.port}")
-            // Resend any clipboard payloads that were queued while disconnected.
-            flushPending()
-        } catch (e: Exception) {
-            Log.e(TAG, "ClipboardSender: connect failed: ${e.javaClass.simpleName}: ${e.message}")
-            tlsClient?.close()
-            tlsClient = null
-            connected = false
-            mainHandler.post {
-                Log.w(TAG, "Clipboard: cannot reach Mac at ${device.host}:${device.port}")
+            if (tlsClient === client) {
+                connected = false
+                tlsClient = null
             }
         }
+        return try {
+            client.connect(host, port)
+            client.startReceiving()
+            tlsClient = client
+            connected = true
+            Log.i(TAG, "ClipboardSender: connected to $host:$port")
+            // Resend any clipboard payloads that were queued while disconnected.
+            flushPending()
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "ClipboardSender: connect failed host=$host port=$port: ${e.javaClass.simpleName}: ${e.message}")
+            try { client.close() } catch (_: Exception) {}
+            false
+        }
+    }
+
+    private fun discoverMac(macDeviceId: String): Pair<String, Int>? {
+        val discovery = NsdDiscovery(context.applicationContext)
+        val latch = CountDownLatch(1)
+        val found = AtomicReference<Pair<String, Int>?>(null)
+        try {
+            discovery.discover { service ->
+                if (found.get() == null &&
+                    service.macDeviceId?.equals(macDeviceId, ignoreCase = true) == true
+                ) {
+                    found.set(service.host to service.port)
+                    latch.countDown()
+                }
+            }
+            latch.await(3, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            Log.w(TAG, "ClipboardSender: discovery failed: ${e.javaClass.simpleName}: ${e.message}")
+        } finally {
+            discovery.shutdown()
+        }
+        val target = found.get()
+        if (target != null) {
+            Log.i(TAG, "ClipboardSender: discovered Mac at ${target.first}:${target.second}")
+        } else {
+            Log.w(TAG, "ClipboardSender: Mac $macDeviceId not found on LAN")
+        }
+        return target
     }
 
     fun disconnect() {

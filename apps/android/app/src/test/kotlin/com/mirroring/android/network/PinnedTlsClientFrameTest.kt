@@ -103,6 +103,21 @@ class PinnedTlsClientFrameTest {
     }
 
     @Test
+    fun `masked encodeFrame round-trips through decoder`() {
+        val payload = "hello clipboard".toByteArray(StandardCharsets.UTF_8)
+        val maskKey = byteArrayOf(1, 2, 3, 4)
+        val client = PinnedTlsClient.create(null)
+
+        val frame = client.encodeFrame(payload, maskKey, 0x1)
+        val decoded = client.readWebSocketFrame(ByteArrayInputStream(frame))
+
+        assertEquals(0x80, frame[1].toInt() and 0x80)
+        assertNotNull(decoded)
+        assertEquals(0x1, decoded!!.opcode)
+        assertEquals("hello clipboard", String(decoded.payload, StandardCharsets.UTF_8))
+    }
+
+    @Test
     fun `readWebSocketTextFrame rejects non-text opcode`() {
         val frame = buildUnmaskedPingFrame(ByteArray(4))
         val client = PinnedTlsClient.create(null)
