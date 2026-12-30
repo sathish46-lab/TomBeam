@@ -18,8 +18,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +63,7 @@ fun SettingsScreen(
     onClipboardSendEnabledChange: (Boolean) -> Unit = {},
     clipboardReceiveEnabled: Boolean = false,
     onClipboardReceiveEnabledChange: (Boolean) -> Unit = {},
+    onOpenPrivacyPolicy: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
@@ -198,6 +202,23 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyLarge,
                         color = palette.textSecondary,
                     )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenPrivacyPolicy?.invoke() },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ExitToApp,
+                            contentDescription = stringResource(R.string.settings_privacy_policy),
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_privacy_policy),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.text,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(24.dp))

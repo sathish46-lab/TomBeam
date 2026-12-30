@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
@@ -386,6 +387,18 @@ fun MirroringApp() {
                     onClipboardSendEnabledChange = { enabled ->
                         clipboardSendEnabled = enabled
                         prefs.edit().putBoolean("clipboard_send_enabled", enabled).apply()
+                    },
+                    onOpenPrivacyPolicy = {
+                        try {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    data = Uri.parse(AppLinks.PRIVACY_POLICY_URL)
+                                }
+                            )
+                        } catch (e: android.content.ActivityNotFoundException) {
+                            Toast.makeText(context, R.string.settings_privacy_policy_no_browser, Toast.LENGTH_SHORT)
+                                .show()
+                        }
                     },
                     clipboardReceiveEnabled = clipboardReceiveEnabled,
                     onClipboardReceiveEnabledChange = { enabled ->

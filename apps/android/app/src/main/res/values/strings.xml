@@ -144,6 +144,10 @@
     <string name="notification_sharing_text">Tap to stop sharing</string>
     <string name="notification_stop_action">Stop</string>
 
+    <!-- Settings: privacy -->
+    <string name="settings_privacy_policy">Privacy Policy</string>
+    <string name="settings_privacy_policy_no_browser">No browser found</string>
+
     <!-- Settings: clipboard -->
     <string name="settings_clipboard_title">Clipboard sync</string>
     <string name="settings_clipboard_label">Send clipboard to Mac</string>

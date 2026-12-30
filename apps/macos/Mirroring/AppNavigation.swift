@@ -82,6 +82,12 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+/// Single source of truth for external links. The app only hands these URLs
+/// to the system browser; it never connects to them itself.
+enum AppLinks {
+    static let privacyPolicyURL = URL(string: "https://tombeam.tomweb.in/privacy")!
+}
+
 /// Holds main-window navigation so the menu bar can open Pair/Settings even
 /// when the main window is closed.
 final class AppNavigationRouter: ObservableObject {
