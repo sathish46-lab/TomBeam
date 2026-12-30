@@ -254,8 +254,20 @@ private struct HUDStatusPill: View {
         )
     }
 
+    @ViewBuilder
     private var modeChip: some View {
-        Text(sessionHandler.connectionMode == .wifi ? "Wi-Fi" : "USB")
+        switch sessionHandler.connectionMode {
+        case .wifi:
+            chip("Wi-Fi")
+        case .usb:
+            chip("USB")
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private func chip(_ label: String) -> some View {
+        Text(label)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .background(Color(hex: 0x35C48B).opacity(0.18), in: Capsule())

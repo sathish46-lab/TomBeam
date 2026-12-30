@@ -114,6 +114,10 @@ final class MirroringSessionHandler {
     @ObservationIgnored private let frameTimestampLock = NSLock()
     @ObservationIgnored private var lastFrameTimeMs: Int64 = 0
 
+    /// App Nap activity token. Held while either clipboard direction is enabled so
+    /// the poller and TLS keepalive are not throttled when the Mac is idle.
+    @ObservationIgnored var clipboardActivity: (any NSObjectProtocol)?
+
     enum ReceiverState: String, Equatable {
         case idle
         case connecting
@@ -136,6 +140,8 @@ final class MirroringSessionHandler {
         startPathMonitor()
         startTestStateTimer()
         startClipboardPoller()
+        startSleepWakeMonitor()
+        updateClipboardActivity(enabled: clipboardSendEnabled || clipboardReceiveEnabled)
     }
 
     /// Monitors Wi-Fi reachability. When Wi-Fi returns, reset to idle so a new
@@ -161,6 +167,8 @@ final class MirroringSessionHandler {
         stopStaleFrameMonitor()
         stopConnectingTimeout()
         stopClipboardPoller()
+        stopSleepWakeMonitor()
+        endClipboardActivity()
     }
 
     func setVideoSink(_ sink: VideoSink) {
@@ -286,7 +294,7 @@ final class MirroringSessionHandler {
                 onConnectionFailed?(failure, peerFingerprint)
                 return
             }
-            connectionMode = .none
+            connectionMode = (offer.transport == "usb") ? .usb : .wifi
             mediaTransport = (offer.transport == "udp") ? "udp" : "tcp"
             sessionId = offer.sessionId
             pairedPeerFingerprint = peerFingerprint
@@ -496,6 +504,76 @@ final class MirroringSessionHandler {
         clipboardPoller = nil
     }
 
+    // MARK: - Sleep/wake and App Nap
+
+    private var sleepWakeObservers: [NSObjectProtocol] = []
+
+    /// Registers for system sleep/wake notifications so the clipboard poller can
+    /// be paused while the Mac sleeps and resumed when it wakes.
+    private func startSleepWakeMonitor() {
+        let center = NSWorkspace.shared.notificationCenter
+        sleepWakeObservers.append(
+            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.handleWillSleep()
+            }
+        )
+        sleepWakeObservers.append(
+            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.handleDidWake()
+            }
+        )
+    }
+
+    private func stopSleepWakeMonitor() {
+        let center = NSWorkspace.shared.notificationCenter
+        sleepWakeObservers.forEach { center.removeObserver($0) }
+        sleepWakeObservers.removeAll()
+    }
+
+    /// Called just before the Mac sleeps. Pause the clipboard poller so it does
+    /// not run while the system is asleep.
+    @objc private func handleWillSleep() {
+        os_log("MirroringSessionHandler: Mac will sleep, pausing clipboard poller",
+               log: Self.log, type: .info)
+        stopClipboardPoller()
+    }
+
+    /// Called when the Mac wakes. Resume the clipboard poller if sending is still
+    /// enabled so local pasteboard changes are detected again.
+    @objc private func handleDidWake() {
+        os_log("MirroringSessionHandler: Mac woke, resuming clipboard poller",
+               log: Self.log, type: .info)
+        if clipboardSendEnabled {
+            startClipboardPoller()
+        }
+    }
+
+    /// Begins or ends an App Nap activity so the clipboard poller and its TLS
+    /// keepalive are not throttled while the Mac is idle. Holds
+    /// `.userInitiatedAllowingIdleSystemSleep` so the Mac may still sleep, but
+    /// timers and network keepalives are serviced.
+    private func updateClipboardActivity(enabled: Bool) {
+        if enabled {
+            guard clipboardActivity == nil else { return }
+            clipboardActivity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: "Mirroring clipboard sync"
+            )
+            os_log("MirroringSessionHandler: App Nap activity began",
+                   log: Self.log, type: .info)
+        } else {
+            endClipboardActivity()
+        }
+    }
+
+    private func endClipboardActivity() {
+        guard let activity = clipboardActivity else { return }
+        ProcessInfo.processInfo.endActivity(activity)
+        clipboardActivity = nil
+        os_log("MirroringSessionHandler: App Nap activity ended",
+               log: Self.log, type: .info)
+    }
+
     /// Called by the poller when a local pasteboard change is detected.
     /// Applies echo suppression and rate limiting before sending.
     private func onLocalClipboardChange() {
@@ -546,6 +624,7 @@ final class MirroringSessionHandler {
     func setClipboardSendEnabled(_ enabled: Bool) {
         clipboardSendEnabled = enabled
         clipboardPoller?.isEnabled = enabled
+        updateClipboardActivity(enabled: clipboardSendEnabled || clipboardReceiveEnabled)
         if enabled {
             _ = readPasteboardSnapshot()
         }
@@ -554,6 +633,7 @@ final class MirroringSessionHandler {
     /// Toggle phone-to-Mac clipboard receiving.
     func setClipboardReceiveEnabled(_ enabled: Bool) {
         clipboardReceiveEnabled = enabled
+        updateClipboardActivity(enabled: clipboardSendEnabled || clipboardReceiveEnabled)
         if !enabled {
             clipboardTransfers.removeAll()
         }

@@ -100,6 +100,87 @@ final class USBDeviceManagerTest: XCTestCase {
             $0.reverseTunnelActive })
     }
 
+    func testWirelessAdbDeviceIsNotTreatedAsUSB() {
+        mock = MockAdbClient()
+        manager = USBDeviceManager(adbPath: "/fake/adb", client: mock)
+        manager.startTracking()
+        waitFor { self.mock.trackHandler != nil }
+
+        let serial = "adb-0008634A8000305-zO0yC3._adb-tls-connect._tcp"
+        mock.simulate(serial: serial, state: .device)
+
+        // Non-USB transports must not trigger a reverse tunnel. A stale
+        // reverse (if any) is removed instead.
+        waitFor { !self.mock.reverseRemoveCalls.isEmpty }
+        XCTAssertFalse(manager.devices.contains { $0.serial == serial },
+                       "wireless debugging device must not be listed as USB")
+        XCTAssertTrue(mock.reverseCalls.isEmpty,
+                      "no reverse created for wireless device: \(mock.reverseCalls)")
+        XCTAssertFalse(manager.reverseTunnelActive)
+    }
+
+    func testLegacyWifiPortSerialIsNotTreatedAsUSB() {
+        mock = MockAdbClient()
+        manager = USBDeviceManager(adbPath: "/fake/adb", client: mock)
+        manager.startTracking()
+        waitFor { self.mock.trackHandler != nil }
+
+        let serial = "192.168.1.5:5555"
+        mock.simulate(serial: serial, state: .device)
+        waitFor { !self.mock.reverseRemoveCalls.isEmpty }
+
+        XCTAssertFalse(manager.devices.contains { $0.serial == serial })
+        XCTAssertTrue(mock.reverseCalls.isEmpty)
+        XCTAssertFalse(manager.reverseTunnelActive)
+    }
+
+    func testUSBTransportClassification() {
+        XCTAssertFalse(USBDeviceManager.isUSBTransport(serial: "adb-0008634A8000305-zO0yC3._adb-tls-connect._tcp"))
+        XCTAssertFalse(USBDeviceManager.isUSBTransport(serial: "192.168.1.5:5555"))
+        XCTAssertFalse(USBDeviceManager.isUSBTransport(serial: "emulator-5554"))
+        XCTAssertTrue(USBDeviceManager.isUSBTransport(serial: "R58M12ABCDE"))
+        XCTAssertTrue(USBDeviceManager.isUSBTransport(serial: "R58M12ABCDE", detailTokens: ["usb:1-1"]))
+    }
+
+    func testDevicesListingParsesSpaceSeparatedOutput() {
+        let output = """
+        List of devices attached
+        adb-0008634A8000305-zO0yC3._adb-tls-connect._tcp device product:PacmanProIND model:A142P device:PacmanPro transport_id:33
+        R58M12ABCDE           device usb:1-1 product:test model:test device:test transport_id:2
+
+        """
+        let parsed = DefaultAdbClient.parseDevicesListing(output)
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(parsed[0].serial, "adb-0008634A8000305-zO0yC3._adb-tls-connect._tcp")
+        XCTAssertEqual(parsed[0].state, "device")
+        XCTAssertFalse(parsed[0].isUsb)
+        XCTAssertEqual(parsed[1].serial, "R58M12ABCDE")
+        XCTAssertTrue(parsed[1].isUsb)
+    }
+
+    func testTrackDevicesParserHandlesLengthPrefixedFrames() {
+        let payload1 = "adb-0008634A8000305-zO0yC3._adb-tls-connect._tcp\tdevice\n"
+        let payload2 = "R58M12ABCDE\tdevice\n"
+        let frame1 = String(format: "%04x", payload1.utf8.count) + payload1
+        let frame2 = String(format: "%04x", payload2.utf8.count) + payload2
+        let bytes = Data((frame1 + frame2).utf8)
+
+        // Feed in small chunks to exercise partial frames.
+        var parser = TrackDevicesParser()
+        var events: [(String, USBDeviceManager.AdbDeviceState)] = []
+        var offset = 0
+        while offset < bytes.count {
+            let end = min(offset + 5, bytes.count)
+            events.append(contentsOf: parser.append(bytes.subdata(in: offset..<end)))
+            offset = end
+        }
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0].0, "adb-0008634A8000305-zO0yC3._adb-tls-connect._tcp")
+        XCTAssertEqual(events[0].1, .device)
+        XCTAssertEqual(events[1].0, "R58M12ABCDE")
+        XCTAssertEqual(events[1].1, .device)
+    }
+
     /// Polls the main run loop until `condition` is true or `timeout` elapses.
     private func waitFor(_ condition: @escaping () -> Bool, timeout: TimeInterval = 3.0) {
         let exp = expectation(description: "waitFor condition")
@@ -145,9 +226,10 @@ final class MockAdbClient: AdbClient {
         return true
     }
 
-    func runDevices(adbPath: String) -> [(serial: String, state: String)] {
-        trackDeviceEvents.compactMap { serial, state in
-            state == .device ? (serial, "device") : nil
+    func runDevices(adbPath: String) -> [(serial: String, state: String, isUsb: Bool)] {
+        trackDeviceEvents.compactMap { (serial, state) -> (serial: String, state: String, isUsb: Bool)? in
+            guard state == .device else { return nil }
+            return (serial, "device", USBDeviceManager.isUSBTransport(serial: serial))
         }
     }
 

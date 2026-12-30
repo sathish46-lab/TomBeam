@@ -129,38 +129,77 @@ final class USBDeviceManager: NSObject, ObservableObject {
         }
     }
 
-    /// Resolves a `track-devices` serial to the canonical serial accepted by `adb -s`.
-    /// `track-devices` can prefix the serial with a transport/bus id (e.g.
-    /// `00170008634A8000305`) while `adb -s` expects just `0008634A8000305`.
+    /// Returns true when an adb device entry is attached over a physical USB
+    /// bus. Wireless-debugging entries have mDNS serials
+    /// (`_adb-tls-connect._tcp`) or `host:port` serials; emulators are not USB.
+    static func isUSBTransport(serial: String, detailTokens: [String] = []) -> Bool {
+        if detailTokens.contains(where: { $0.hasPrefix("usb:") }) { return true }
+        let lower = serial.lowercased()
+        if lower.contains("_adb-tls-connect._tcp") || lower.contains("_adb._tcp") { return false }
+        if lower.contains(":") { return false }
+        if lower.hasPrefix("emulator-") { return false }
+        return true
+    }
+
+    /// Resolves a `track-devices` serial to the canonical serial accepted by
+    /// `adb -s`. Only physical USB devices are eligible so a wireless-debugging
+    /// device is never tunneled (or listed as a USB device).
     private func canonicalSerial(for trackSerial: String) -> String? {
         guard let adbPath else { return nil }
         let devices = client.runDevices(adbPath: adbPath)
-        for (serial, state) in devices where state == "device" {
-            if serial == trackSerial || trackSerial.hasSuffix(serial) {
-                return serial
+        for device in devices where device.state == "device" && device.isUsb {
+            if device.serial == trackSerial ||
+                trackSerial.hasSuffix(device.serial) ||
+                device.serial.hasSuffix(trackSerial) {
+                return device.serial
             }
         }
         return nil
     }
 
+    private func isUSBDevice(serial: String) -> Bool {
+        guard let adbPath else { return Self.isUSBTransport(serial: serial) }
+        let devices = client.runDevices(adbPath: adbPath)
+        if let match = devices.first(where: {
+            $0.serial == serial || serial.hasSuffix($0.serial) || $0.serial.hasSuffix(serial)
+        }) {
+            return match.isUsb
+        }
+        return Self.isUSBTransport(serial: serial)
+    }
+
     private func applyDeviceEvent(serial: String, state: AdbDeviceState) {
         os_log("USBDeviceManager: device event serial=%{public}@ state=%{public}@",
                log: Self.log, type: .info, serial, state.rawValue)
-        DispatchQueue.main.async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            self.devices.removeAll { $0.serial == serial }
-            let device = USBDevice(id: serial, serial: serial, state: state,
-                                   reverseTunnelActive: false)
-            self.devices.append(device)
-            switch state {
-            case .device:
-                // Always (re)establish the reverse tunnel when the device is
-                // authorized again. `reverseSerials` can be stale after a USB
-                // flap/adb restart, so don't skip based on it alone.
-                self.removeReverse(for: serial)
-                self.establishReverse(for: serial)
-            case .unauthorized, .offline, .unknown:
-                self.removeReverse(for: serial)
+            let isUSB = self.isUSBDevice(serial: serial)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.devices.removeAll { $0.serial == serial }
+                guard isUSB else {
+                    os_log("USBDeviceManager: ignoring non-USB adb transport serial=%{public}@",
+                           log: Self.log, type: .info, serial)
+                    if state == .device {
+                        // A stale reverse tunnel from an earlier run would make
+                        // the phone think it is on USB; remove it.
+                        self.removeReverse(for: serial)
+                    }
+                    return
+                }
+                let device = USBDevice(id: serial, serial: serial, state: state,
+                                       reverseTunnelActive: false)
+                self.devices.append(device)
+                switch state {
+                case .device:
+                    // Always (re)establish the reverse tunnel when the device is
+                    // authorized again. `reverseSerials` can be stale after a USB
+                    // flap/adb restart, so don't skip based on it alone.
+                    self.removeReverse(for: serial)
+                    self.establishReverse(for: serial)
+                case .unauthorized, .offline, .unknown:
+                    self.removeReverse(for: serial)
+                }
             }
         }
     }
@@ -198,14 +237,70 @@ protocol AdbClient: AnyObject {
     func stopTrackDevices()
     func runReverse(adbPath: String, serial: String, port: Int) -> Bool
     func runReverseRemove(adbPath: String, serial: String, port: Int) -> Bool
-    /// Returns (serial, state) pairs from `adb devices`, e.g. [("0008634A8000305", "device")].
-    func runDevices(adbPath: String) -> [(serial: String, state: String)]
+    /// Returns device entries from `adb devices -l`, with `isUsb` reflecting
+    /// whether the transport is a physical USB bus (not wireless debugging).
+    func runDevices(adbPath: String) -> [(serial: String, state: String, isUsb: Bool)]
+}
+
+/// Parses the length-prefixed `adb track-devices` stream:
+/// 4 ASCII hex length digits followed by a payload of `serial\tstate` lines.
+struct TrackDevicesParser {
+    private var buffer = Data()
+
+    mutating func reset() {
+        buffer.removeAll()
+    }
+
+    mutating func append(_ data: Data) -> [(serial: String, state: USBDeviceManager.AdbDeviceState)] {
+        buffer.append(data)
+        var events: [(serial: String, state: USBDeviceManager.AdbDeviceState)] = []
+        while buffer.count >= 4 {
+            let header = String(decoding: buffer.prefix(4), as: UTF8.self)
+            guard let length = Int(header, radix: 16), length >= 0 else {
+                buffer.removeAll()
+                break
+            }
+            guard buffer.count >= 4 + length else { break }
+            let payloadStart = buffer.startIndex + 4
+            let payloadEnd = payloadStart + length
+            let payload = String(decoding: buffer[payloadStart..<payloadEnd], as: UTF8.self)
+            buffer.removeSubrange(buffer.startIndex..<payloadEnd)
+            for line in payload.split(separator: "\n", omittingEmptySubsequences: true) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let serial: String
+                let state: String
+                if let tab = trimmed.firstIndex(of: "\t") {
+                    serial = String(trimmed[..<tab]).trimmingCharacters(in: .whitespaces)
+                    state = String(trimmed[trimmed.index(after: tab)...])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    let parts = trimmed.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+                    guard parts.count >= 2 else { continue }
+                    serial = String(parts[0])
+                    state = String(parts[1])
+                }
+                events.append((serial, Self.parseState(state)))
+            }
+        }
+        return events
+    }
+
+    static func parseState(_ s: String) -> USBDeviceManager.AdbDeviceState {
+        switch s.lowercased() {
+        case "device": return .device
+        case "unauthorized": return .unauthorized
+        case "offline": return .offline
+        default: return .unknown
+        }
+    }
 }
 
 /// Production adb client backed by `Process`.
 final class DefaultAdbClient: AdbClient {
     private var trackProcess: Process?
     private var trackPipe: Pipe?
+    private var trackParser = TrackDevicesParser()
 
     func runTrackDevices(adbPath: String,
                          outputHandler: @escaping (String, USBDeviceManager.AdbDeviceState) -> Void) {
@@ -217,20 +312,13 @@ final class DefaultAdbClient: AdbClient {
         process.standardError = pipe
         trackProcess = process
         trackPipe = pipe
+        trackParser.reset()
 
-        pipe.fileHandleForReading.readabilityHandler = { handle in
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-            for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty,
-                      !trimmed.hasPrefix("List of devices"),
-                      trimmed.contains("\t") else { continue }
-                let parts = trimmed.split(separator: "\t", omittingEmptySubsequences: false)
-                guard parts.count >= 2 else { continue }
-                let serial = String(parts[0]).trimmingCharacters(in: .whitespaces)
-                let state = Self.parseState(String(parts[1]).trimmingCharacters(in: .whitespaces))
-                outputHandler(serial, state)
+            guard !data.isEmpty, let self else { return }
+            for event in self.trackParser.append(data) {
+                outputHandler(event.serial, event.state)
             }
         }
 
@@ -251,6 +339,7 @@ final class DefaultAdbClient: AdbClient {
         trackProcess?.terminate()
         trackProcess = nil
         trackPipe = nil
+        trackParser.reset()
     }
 
     func runReverse(adbPath: String, serial: String, port: Int) -> Bool {
@@ -274,41 +363,42 @@ final class DefaultAdbClient: AdbClient {
         }
     }
 
-    func runDevices(adbPath: String) -> [(serial: String, state: String)] {
+    func runDevices(adbPath: String) -> [(serial: String, state: String, isUsb: Bool)] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: adbPath)
-        process.arguments = ["devices"]
+        process.arguments = ["devices", "-l"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
-        var result: [(serial: String, state: String)] = []
+        var result: [(serial: String, state: String, isUsb: Bool)] = []
         do {
             try process.run()
             process.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             guard let text = String(data: data, encoding: .utf8) else { return [] }
-            for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty,
-                      !trimmed.hasPrefix("List of devices"),
-                      trimmed.contains("\t") else { continue }
-                let parts = trimmed.split(separator: "\t", omittingEmptySubsequences: false)
-                guard parts.count >= 2 else { continue }
-                result.append((String(parts[0]).trimmingCharacters(in: .whitespaces),
-                               String(parts[1]).trimmingCharacters(in: .whitespaces)))
-            }
+            result = Self.parseDevicesListing(text)
         } catch {
             return []
         }
         return result
     }
 
-    private static func parseState(_ s: String) -> USBDeviceManager.AdbDeviceState {
-        switch s.lowercased() {
-        case "device": return .device
-        case "unauthorized": return .unauthorized
-        case "offline": return .offline
-        default: return .unknown
+    /// Parses `adb devices -l` output. Fields are space- or tab-separated:
+    /// `serial state [product:... model:... device:... transport_id:N]`.
+    static func parseDevicesListing(_ text: String) -> [(serial: String, state: String, isUsb: Bool)] {
+        var result: [(serial: String, state: String, isUsb: Bool)] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !trimmed.hasPrefix("List of devices"),
+                  !trimmed.hasPrefix("*") else { continue }
+            let parts = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 2 else { continue }
+            let serial = String(parts[0])
+            let state = String(parts[1])
+            let details = parts.dropFirst(2).map(String.init)
+            result.append((serial, state, USBDeviceManager.isUSBTransport(serial: serial, detailTokens: details)))
         }
+        return result
     }
 }
