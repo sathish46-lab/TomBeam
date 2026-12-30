@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct RootView: View {
-    @State private var selection: SidebarItem? = .devices
+    @EnvironmentObject private var router: AppNavigationRouter
     @EnvironmentObject private var pairingViewModel: PairingViewModel
     @EnvironmentObject private var usbManager: USBDeviceManager
     @EnvironmentObject private var phonePresence: PhonePresenceDiscovery
@@ -11,7 +11,7 @@ struct RootView: View {
 
     var body: some View {
         NavigationSplitView {
-            SidebarView(selection: $selection)
+            SidebarView(selection: $router.selection)
         } detail: {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -24,7 +24,7 @@ struct RootView: View {
     }
 
     private var currentPage: SidebarItem {
-        selection ?? .devices
+        router.selection ?? .devices
     }
 
     @ViewBuilder
@@ -33,7 +33,7 @@ struct RootView: View {
         case .devices:
             HomeView(
                 state: .connected(pairingViewModel.pairedDevices),
-                onPair: { selection = .pair },
+                onPair: { router.selection = .pair },
                 onOpenMirroringWindow: openMirroringWindow,
                 onRetry: {},
                 usbDevices: usbManager.devices,
@@ -52,7 +52,7 @@ struct RootView: View {
                 },
                 onDone: {
                     pairingViewModel.done()
-                    selection = .devices
+                    router.selection = .devices
                 }
             )
         case .mirroring:

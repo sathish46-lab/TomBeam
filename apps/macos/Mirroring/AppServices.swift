@@ -119,5 +119,10 @@ final class AppServices: ObservableObject {
         phonePresence.stop()
     }
 
+    func shutdown() {
+        sessionHandler.shutdown()
+        stop()
+    }
+
     var boundPort: UInt16 { tlsServer?.port ?? 0 }
 }

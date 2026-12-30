@@ -82,6 +82,12 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+/// Holds main-window navigation so the menu bar can open Pair/Settings even
+/// when the main window is closed.
+final class AppNavigationRouter: ObservableObject {
+    @Published var selection: SidebarItem? = .devices
+}
+
 /// Applies the persisted appearance setting and resolves the active palette.
 struct AppRoot<Content: View>: View {
     @AppStorage("appearance") private var appearanceRaw = Appearance.system.rawValue

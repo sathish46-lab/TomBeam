@@ -723,6 +723,19 @@ final class MirroringSessionHandler {
         goIdle()
     }
 
+    /// Full teardown used when the app quits. Stops media/receiver state and
+    /// invalidates the long-lived timers/monitors so nothing keeps running
+    /// after termination.
+    func shutdown() {
+        stop()
+        stopTestStateTimer()
+        stopStaleFrameMonitor()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        clipboardPoller?.stop()
+        clipboardPoller = nil
+    }
+
     /// Start the 10 s connecting timeout. If no first frame arrives within
     /// 10 s, transition to .lost.
     private func startConnectingTimeout() {
@@ -826,22 +839,9 @@ private extension Data {
 }
 
 struct MainWindowView: View {
-    @Environment(\.openWindow) private var openWindow
-    @Environment(MirroringSessionHandler.self) private var sessionHandler
-
     var body: some View {
         AppRoot {
             RootView()
-        }
-        .onChange(of: sessionHandler.receiverState) { _, newState in
-            if newState == .connecting || newState == .receiving {
-                openWindow(id: "mirroring")
-            }
-        }
-        .onAppear {
-            if sessionHandler.receiverState != .idle {
-                openWindow(id: "mirroring")
-            }
         }
     }
 }
@@ -880,7 +880,12 @@ struct MirroringWindowHost: View {
     }
 }
 
+extension Notification.Name {
+    static let reopenMainWindow = Notification.Name("com.mirroring.macos.reopenMainWindow")
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var services: AppServices?
     private var windowObservers: [NSObjectProtocol] = []
 
     override init() {
@@ -906,24 +911,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ application: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            NotificationCenter.default.post(name: .reopenMainWindow, object: nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        services?.shutdown()
         windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
         windowObservers.removeAll()
+    }
+}
+
+struct ReopenHandler: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        EmptyView()
+            .onReceive(NotificationCenter.default.publisher(for: .reopenMainWindow)) { _ in
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            }
     }
 }
 
 @main
 struct MirroringApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var services = AppServices(
-        enableServer: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-        enablePresenceDiscovery: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
-    )
+    let services: AppServices
+    @StateObject private var router = AppNavigationRouter()
+
+    init() {
+        let enableServer = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        self.services = AppServices(
+            enableServer: enableServer,
+            enablePresenceDiscovery: enableServer
+        )
+        self.appDelegate.services = services
+    }
 
     var body: some Scene {
-        WindowGroup {
+        Window("Mirroring", id: "main") {
             MainWindowView()
                 .background(WindowFramePersistence(key: "MirroringMainWindowFrame"))
+                .background(ReopenHandler())
         }
         .defaultSize(width: 760, height: 520)
         .defaultPosition(.center)
@@ -931,6 +969,7 @@ struct MirroringApp: App {
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)
         .environmentObject(services.phonePresence)
+        .environmentObject(router)
         .environment(services.sessionHandler)
 
         Window("Mirroring", id: "mirroring") {
@@ -940,11 +979,37 @@ struct MirroringApp: App {
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)
         .environmentObject(services.phonePresence)
+        .environmentObject(router)
         .environment(services.sessionHandler)
         .defaultSize(width: 900, height: 600)
         .defaultPosition(.center)
         .windowStyle(.titleBar)
         .windowResizability(.automatic)
+
+        MenuBarExtra {
+            MenuBarMenu()
+                .environmentObject(services.pairingViewModel)
+                .environmentObject(services.usbManager)
+                .environmentObject(services.phonePresence)
+                .environmentObject(router)
+                .environment(services.sessionHandler)
+        } label: {
+            MenuBarLabel()
+                .environmentObject(services.pairingViewModel)
+                .environmentObject(services.usbManager)
+                .environmentObject(services.phonePresence)
+                .environmentObject(router)
+                .environment(services.sessionHandler)
+                .background(
+                    MenuBarLifecycleBridge()
+                        .environmentObject(services.pairingViewModel)
+                        .environmentObject(services.usbManager)
+                        .environmentObject(services.phonePresence)
+                        .environmentObject(router)
+                        .environment(services.sessionHandler)
+                )
+        }
+        .menuBarExtraStyle(.menu)
 
         Settings {
             AppRoot {

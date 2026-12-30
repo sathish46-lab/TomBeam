@@ -87,6 +87,8 @@ A single main window with a sidebar (`NavigationSplitView`) and a detail area. I
 - Phone video from Android → Mac opens in its own single window titled "Mirroring". The window keeps the phone's aspect ratio and can be reopened from the mirroring status or a device card. It is a separate `Window` scene so it can stay visible next to the main window.
 - Settings has the same appearance control as Android and an About section.
 
+**Dock and menu bar.** Mirroring appears in the Dock with an active dot while running, and keeps a menu bar icon active too. Closing any window leaves the app running; clicking the Dock icon reopens the main window when no windows are visible. Menu: status rows (paired/connected/connecting/receiving/lost, transports, real FPS/bitrate/RTT while receiving, optional clipboard line), Open Mirroring, Pair New Device, Show Mirroring Window, Stop Mirroring (enabled only while connecting/receiving), and Quit Mirroring. Only Quit terminates the app cleanly.
+
 ## Screens and states
 
 Every screen implements Empty, Loading, Error and Connected as stateless views driven by a UI state. Previews show all four. Running apps start in Empty. Plain-language copy is shown below as final English copy.
