@@ -361,6 +361,12 @@ private fun errorCopy(kind: PairErrorKind): ErrorCopy = when (kind) {
         action = R.string.pair_error_locked_action,
     )
 
+    PairErrorKind.IdentityChanged -> ErrorCopy(
+        title = R.string.pair_error_identity_changed_title,
+        body = R.string.pair_error_identity_changed_body,
+        action = R.string.pair_error_identity_changed_action,
+    )
+
     PairErrorKind.Failed -> ErrorCopy(
         title = R.string.pair_error_failed_title,
         body = R.string.pair_error_failed_body,

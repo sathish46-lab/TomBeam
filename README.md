@@ -19,7 +19,7 @@ Android → Mac screen mirroring. Phone screen cast to Mac window. View only. No
 Android → Mac   (phone screen cast to Mac window)
 ```
 
-LAN-only. Mutual-TLS. QR-only pairing. Raw H.264 over encrypted media transport. No cloud, no accounts, no STUN/TURN.
+LAN-only. Mutual-TLS. QR-only pairing. Raw H.264 over encrypted media transport. No cloud, no accounts, no STUN/TURN. The only internet request is a GitHub Releases update check, whose frequency you choose in Settings (at launch, once a day, once a week, once a month, silent, or never); it fails silently when offline.
 
 ---
 

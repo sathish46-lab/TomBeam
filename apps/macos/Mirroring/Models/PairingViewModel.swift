@@ -9,6 +9,7 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     @Published private(set) var uiState: MacPairUiState = .empty
     @Published private(set) var activeCode: PairingCode?
     @Published private(set) var pairedDevices: [DeviceSummary] = []
+    @Published private(set) var identityChangedDeviceIds: Set<String> = []
 
     private let store: PairingStore
     private let macIdentity: MacIdentity
@@ -77,14 +78,8 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
             let outcome = store.consumeCheckCode(token, fingerprint: macIdentity.fingerprint)
             switch outcome {
             case .accepted:
-                store.addPairedDevice(deviceId: deviceId, name: deviceName,
-                                      platform: "android", fingerprint: deviceFingerprint.lowercased())
-                tlsServer?.addPairedDeviceFingerprint(deviceFingerprint.lowercased())
-                refreshPairedDevices()
-                DispatchQueue.main.async { [weak self] in
-                    self?.onResult(success: true, reason: nil)
-                    completion(true, nil)
-                }
+                completeAcceptedPairing(deviceId: deviceId, deviceName: deviceName,
+                                        fingerprint: deviceFingerprint, completion: completion)
             case .rejected(let reason, let nowLocked):
                 let code: String
                 switch reason {
@@ -117,14 +112,8 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
         let outcome = store.consumeToken(token)
         switch outcome {
         case .accepted:
-            store.addPairedDevice(deviceId: deviceId, name: deviceName,
-                                  platform: "android", fingerprint: fingerprint)
-            tlsServer?.addPairedDeviceFingerprint(fingerprint)
-            refreshPairedDevices()
-            DispatchQueue.main.async { [weak self] in
-                self?.onResult(success: true, reason: nil)
-                completion(true, nil)
-            }
+            completeAcceptedPairing(deviceId: deviceId, deviceName: deviceName,
+                                    fingerprint: fingerprint, completion: completion)
         case .rejected(let reason, let nowLocked):
             let code: String
             switch reason {
@@ -141,6 +130,41 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
                 }
                 completion(false, nowLocked ? "too_many_attempts" : code)
             }
+        }
+    }
+
+    /// Adds a paired device (replacing any old record for the same deviceId).
+    /// The first pairing attempt from a known deviceId with a different
+    /// fingerprint is rejected with `identity_changed`; the next valid pairing
+    /// attempt replaces the old fingerprint so re-pairing works with no
+    /// duplicate entries.
+    private func completeAcceptedPairing(
+        deviceId: String,
+        deviceName: String,
+        fingerprint: String,
+        completion: @escaping (Bool, String?) -> Void
+    ) {
+        let fp = fingerprint.lowercased()
+        if let existing = store.pairedDevicesSnapshot[deviceId],
+           existing.fingerprint.lowercased() != fp {
+            if !identityChangedDeviceIds.contains(deviceId) {
+                identityChangedDeviceIds.insert(deviceId)
+                DispatchQueue.main.async { [weak self] in
+                    self?.onResult(success: false, reason: .identityChanged)
+                    completion(false, "identity_changed")
+                }
+                return
+            }
+            tlsServer?.removePairedDeviceFingerprint(existing.fingerprint)
+        }
+        identityChangedDeviceIds.remove(deviceId)
+        store.addPairedDevice(deviceId: deviceId, name: deviceName,
+                              platform: "android", fingerprint: fp)
+        tlsServer?.addPairedDeviceFingerprint(fp)
+        refreshPairedDevices()
+        DispatchQueue.main.async { [weak self] in
+            self?.onResult(success: true, reason: nil)
+            completion(true, nil)
         }
     }
 
@@ -231,6 +255,7 @@ final class PairingViewModel: ObservableObject, TLSServer.Delegate {
     func unpair(deviceId: String) {
         guard let fingerprint = store.pairedDevicesSnapshot[deviceId]?.fingerprint else { return }
         _ = store.removePairedDevice(deviceId: deviceId)
+        identityChangedDeviceIds.remove(deviceId)
         tlsServer?.removePairedDeviceFingerprint(fingerprint)
         refreshPairedDevices()
         if case .connected = uiState { uiState = .empty }

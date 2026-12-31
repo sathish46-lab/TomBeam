@@ -24,6 +24,7 @@ enum HomeUiState {
 enum MacPairErrorKind {
     case creationFailed
     case locked
+    case identityChanged
 }
 
 struct PairingCode: Equatable {

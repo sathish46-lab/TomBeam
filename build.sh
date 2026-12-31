@@ -33,6 +33,77 @@ build_android() {
   cp "$ROOT/apps/android/app/build/outputs/apk/release/app-release.apk" "$DIST/Mirroring.apk"
 }
 
+prepare_mac_signing() {
+  local sign="$HOME/.mirroring-signing"
+  mkdir -p "$sign"; chmod 700 "$sign"
+  if [ -n "${SIGN_IDENTITY:-}" ]; then
+    MAC_SIGN_ID="$SIGN_IDENTITY"
+    MAC_SIGN_KEYCHAIN=""
+    return
+  fi
+  need openssl "Install OpenSSL."
+  local kc="$sign/codesign.keychain-db"
+  [ -f "$sign/codesign.pass" ] || (umask 077; openssl rand -hex 24 > "$sign/codesign.pass")
+  local pass; pass="$(cat "$sign/codesign.pass")"
+  [ -f "$kc" ] || security create-keychain -p "$pass" "$kc"
+  security unlock-keychain -p "$pass" "$kc"
+  local cn="TomBeam Local Signing"
+  local hash
+  hash="$(security find-identity -v -p codesigning "$kc" | awk -v cn="$cn" 'index($0, cn) { print $2; exit }')"
+  if [ -z "$hash" ]; then
+    local tmp; tmp="$(mktemp -d)"
+    cat > "$tmp/cert.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = TomBeam Local Signing
+[ext]
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+basicConstraints = critical,CA:FALSE
+EOF
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/key.pem" -out "$tmp/cert.pem" \
+      -days 3650 -config "$tmp/cert.cnf" >/dev/null 2>&1
+    openssl pkcs12 -export -legacy -inkey "$tmp/key.pem" -in "$tmp/cert.pem" \
+      -out "$tmp/id.p12" -passout pass:"$pass" -name "$cn" >/dev/null 2>&1
+    security import "$tmp/id.p12" -k "$kc" -P "$pass" -T /usr/bin/codesign >/dev/null
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$kc" >/dev/null 2>&1 || true
+    security add-trusted-cert -r trustRoot -k "$kc" "$tmp/cert.pem" >/dev/null 2>&1 || true
+    rm -rf "$tmp"
+    hash="$(security find-identity -v -p codesigning "$kc" | awk -v cn="$cn" 'index($0, cn) { print $2; exit }')"
+  fi
+  [ -n "$hash" ] || die "Could not create a stable macOS signing identity in $kc"
+  MAC_SIGN_ID="$hash"
+  MAC_SIGN_KEYCHAIN="$kc"
+  local -a old_list=()
+  local line
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line#\"}"
+    line="${line%\"}"
+    [ -n "$line" ] && old_list+=("$line")
+  done <<< "$(security list-keychains -d user)"
+  MAC_SIGN_OLD_LIST=()
+  if [ "${#old_list[@]}" -gt 0 ]; then
+    MAC_SIGN_OLD_LIST=("${old_list[@]}")
+    security list-keychains -d user -s "$kc" "${old_list[@]}"
+  else
+    security list-keychains -d user -s "$kc"
+  fi
+}
+
+restore_mac_signing_keychains() {
+  if [ -n "${MAC_SIGN_KEYCHAIN:-}" ]; then
+    if [ "${#MAC_SIGN_OLD_LIST[@]}" -gt 0 ]; then
+      security list-keychains -d user -s "${MAC_SIGN_OLD_LIST[@]}" >/dev/null 2>&1 || true
+    else
+      security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
 build_mac() {
   [ "$(uname)" = "Darwin" ] || die "Mac build needs macOS."
   need xcodebuild "Install Xcode."
@@ -44,10 +115,15 @@ build_mac() {
     CODE_SIGNING_ALLOWED=NO clean build
   rm -rf "$DIST/Mirroring.app" "$DIST/Mirroring.dmg"
   cp -R "$dd/Build/Products/Release/Mirroring.app" "$DIST/"
-  # Sign with entitlements; ad-hoc when no SIGN_IDENTITY is provided.
-  codesign --force --deep --sign "${SIGN_IDENTITY:--}" \
+  prepare_mac_signing
+  trap restore_mac_signing_keychains EXIT
+  local sign_args=(--sign "$MAC_SIGN_ID")
+  [ -n "$MAC_SIGN_KEYCHAIN" ] && sign_args+=(--keychain "$MAC_SIGN_KEYCHAIN")
+  codesign --force --deep "${sign_args[@]}" \
     --entitlements "$ROOT/apps/macos/Mirroring/Mirroring.entitlements" \
     "$DIST/Mirroring.app"
+  restore_mac_signing_keychains
+  trap - EXIT
   codesign --verify --deep --strict "$DIST/Mirroring.app"
   local stage; stage="$(mktemp -d)"
   cp -R "$DIST/Mirroring.app" "$stage/"

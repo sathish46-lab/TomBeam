@@ -38,7 +38,8 @@ struct RootView: View {
                 onRetry: {},
                 usbDevices: usbManager.devices,
                 reverseTunnelActive: usbManager.reverseTunnelActive,
-                wifiDeviceIds: phonePresence.presentDeviceIds
+                wifiDeviceIds: phonePresence.presentDeviceIds,
+                identityChangedIds: pairingViewModel.identityChangedDeviceIds
             )
         case .resolutions:
             ResolutionsView()

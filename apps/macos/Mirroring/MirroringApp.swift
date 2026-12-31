@@ -947,6 +947,7 @@ struct MirroringApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     let services: AppServices
     @StateObject private var router = AppNavigationRouter()
+    @StateObject private var updateChecker = UpdateChecker()
 
     init() {
         let enableServer = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
@@ -992,6 +993,7 @@ struct MirroringApp: App {
                 .environmentObject(services.usbManager)
                 .environmentObject(services.phonePresence)
                 .environmentObject(router)
+                .environmentObject(updateChecker)
                 .environment(services.sessionHandler)
         } label: {
             MenuBarLabel()
@@ -999,6 +1001,7 @@ struct MirroringApp: App {
                 .environmentObject(services.usbManager)
                 .environmentObject(services.phonePresence)
                 .environmentObject(router)
+                .environmentObject(updateChecker)
                 .environment(services.sessionHandler)
                 .background(
                     MenuBarLifecycleBridge()
@@ -1020,6 +1023,7 @@ struct MirroringApp: App {
         .environmentObject(services.pairingViewModel)
         .environmentObject(services.usbManager)
         .environmentObject(services.phonePresence)
+        .environmentObject(updateChecker)
         .environment(services.sessionHandler)
         .defaultSize(width: 560, height: 520)
         .defaultPosition(.center)

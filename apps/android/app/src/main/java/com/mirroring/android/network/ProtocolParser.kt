@@ -399,7 +399,7 @@ private val stopReasons = setOf(
 private val failureCodes = setOf(
     "peer_unreachable", "media_failed", "negotiation_failed", "timeout",
     "capture_unavailable", "permission_denied", "protocol_error", "internal_error",
-    "unpaired_device",
+    "unpaired_device", "identity_changed",
 )
 private val keyframeReasons = setOf("packet_loss", "decode_error", "quality_change", "startup")
 private val sessionIdPattern = "^[A-Za-z0-9_-]{8,64}$".toRegex()

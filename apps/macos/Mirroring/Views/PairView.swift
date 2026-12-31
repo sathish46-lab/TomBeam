@@ -55,6 +55,15 @@ struct PairView: View {
                 primaryTitle: "Generate a new code",
                 primaryAction: onGenerate
             )
+        case .error(.identityChanged):
+            StateMessageView(
+                systemImage: "arrow.triangle.2.circlepath",
+                title: "Identity changed",
+                message: "This Mac's identity has changed. Pair again to re-establish trust.",
+                iconColor: palette.errorText,
+                primaryTitle: "Pair again",
+                primaryAction: onGenerate
+            )
         case .connected:
             StateMessageView(
                 systemImage: "checkmark.circle",

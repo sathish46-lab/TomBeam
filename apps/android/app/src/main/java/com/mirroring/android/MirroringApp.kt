@@ -64,6 +64,10 @@ import com.mirroring.android.ui.theme.MirroringTheme
 @Composable
 fun MirroringApp() {
     val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        // Check for updates according to the frequency chosen in Settings.
+        UpdateChecker.init(context.applicationContext)
+    }
     val prefs: SharedPreferences = context.getSharedPreferences("com.mirroring.android.prefs", Context.MODE_PRIVATE)
     var appearance by remember { mutableStateOf(AppearanceStore.read(context)) }
     var clipboardSendEnabled by remember { mutableStateOf(prefs.getBoolean("clipboard_send_enabled", false)) }

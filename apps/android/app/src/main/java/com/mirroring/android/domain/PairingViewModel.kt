@@ -189,6 +189,7 @@ class PairingViewModel private constructor(private val context: Context) : ViewM
         "expired_token" -> PairErrorKind.ExpiredCode
         "too_many_attempts" -> PairErrorKind.Locked
         "invalid_token" -> PairErrorKind.InvalidCode
+        "identity_changed" -> PairErrorKind.IdentityChanged
         else -> PairErrorKind.Failed
     }
 

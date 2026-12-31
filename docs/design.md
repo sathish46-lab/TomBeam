@@ -162,7 +162,7 @@ The Mirroring screen means different things per direction, so it is designed sep
 ### Settings
 
 - **Appearance** — System / Dark / Light segmented control. Works and persists in Phase 0. macOS uses `@AppStorage`; Android uses SharedPreferences.
-- **About** — app name "Mirroring", version/build read from the app bundle/package info, and one line: "LAN only. No accounts, no cloud, no internet relay."
+- **About** — app name "Mirroring", version/build read from the app bundle/package info, and one line: "LAN only. No accounts, no cloud, no internet relay." The only internet request is a check for updates at GitHub Releases, with the frequency chosen in Settings (At launch, Once a day, Once a week, Once a month, Silent, or Never; default Once a day). Silent checks quietly once a day and only shows the result in Settings. Never turns off automatic checks while manual "Check for updates" still works. It fails silently when offline. "Download" opens the GitHub release page in the browser; there is no self-install.
 - Phase 0 has no other settings, no placeholder toggles. Later phases add permission shortcuts and a debug overlay toggle if needed.
 - Settings does not have an Empty/Loading/Error/Connected state because it has no network data; it is fully available in every state.
 

@@ -297,6 +297,7 @@ enum SignalingParser {
     private static let pairFailureReasons: Set<String> = [
         "invalid_token", "expired_token", "too_many_attempts",
         "unpaired_device", "invalid_request", "internal_error",
+        "identity_changed",
     ]
     private static let clipboardMimes: Set<String> = ["text/plain", "text/html", "image/png"]
     private static let clipboardMaxTextBytes = 1_048_576   // 1 MB

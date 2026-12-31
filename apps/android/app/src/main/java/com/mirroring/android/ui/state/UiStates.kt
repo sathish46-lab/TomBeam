@@ -15,7 +15,7 @@ sealed interface HomeUiState {
     data class Connected(val devices: List<DeviceSummary>) : HomeUiState
 }
 
-enum class PairErrorKind { CameraDenied, ExpiredCode, InvalidCode, Locked, Failed }
+enum class PairErrorKind { CameraDenied, ExpiredCode, InvalidCode, Locked, IdentityChanged, Failed }
 
 sealed interface PairUiState {
     data object Empty : PairUiState

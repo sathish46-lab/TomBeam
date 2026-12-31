@@ -6,7 +6,9 @@ struct SettingsView: View {
     @State private var screenRecordingAllowed = CGPreflightScreenCaptureAccess()
     @AppStorage("clipboard_send_enabled") private var clipboardSendEnabled = false
     @AppStorage("clipboard_receive_enabled") private var clipboardReceiveEnabled = false
+    @State private var resetIdentityAlert = false
     @EnvironmentObject private var pairingViewModel: PairingViewModel
+    @EnvironmentObject private var updateChecker: UpdateChecker
     @Environment(MirroringSessionHandler.self) private var sessionHandler
     @Environment(\.palette) private var palette
 
@@ -63,6 +65,32 @@ struct SettingsView: View {
                     .foregroundStyle(palette.textSecondary)
             }
 
+            Section("Identity") {
+                LabeledContent("Fingerprint") {
+                    Text(CertificateStore.fingerprintHex)
+                        .font(.mirroringCaption)
+                        .foregroundStyle(palette.textSecondary)
+                        .textSelection(.enabled)
+                }
+                Button("Reset identity") {
+                    resetIdentityAlert = true
+                }
+                .foregroundStyle(palette.errorText)
+                .buttonStyle(.plain)
+                .font(.mirroringCaption)
+                .alert("Reset identity?", isPresented: $resetIdentityAlert) {
+                    Button("Reset", role: .destructive) {
+                        CertificateStore.resetIdentity()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This deletes the Mac's identity from the Keychain. Restart the app to generate a new one. You will need to re-pair with your phone.")
+                }
+                Text("Restart the app after resetting to generate a new identity.")
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
+            }
+
             Section("Paired devices") {
                 if pairingViewModel.pairedDevices.isEmpty {
                     LabeledContent("Paired phones") {
@@ -77,6 +105,38 @@ struct SettingsView: View {
                         devices: pairingViewModel.pairedDevices,
                         onUnpair: pairingViewModel.unpair(deviceId:)
                     )
+                }
+            }
+
+            Section("Updates") {
+                Picker("Check for updates", selection: $updateChecker.frequency) {
+                    ForEach(UpdateCheckFrequency.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Text(updateChecker.frequency.detail)
+                    .font(.mirroringCaption)
+                    .foregroundStyle(palette.textSecondary)
+
+                if updateChecker.isUpdateAvailable, let latest = updateChecker.latestVersion {
+                    LabeledContent("Update available", value: latest)
+                    Button("Download") {
+                        NSWorkspace.shared.open(AppLinks.releasePageURL)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.mirroringCaption)
+                } else if updateChecker.isChecking {
+                    LabeledContent("Update check", value: "Checking…")
+                        .font(.mirroringCaption)
+                        .foregroundStyle(palette.textSecondary)
+                } else {
+                    Button("Check for updates") {
+                        updateChecker.checkForUpdates()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.mirroringCaption)
                 }
             }
 

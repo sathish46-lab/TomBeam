@@ -21,6 +21,11 @@ apps/android/local.properties
 # Signing material (kept outside the repo by build.sh)
 *.jks
 *.keystore
+*.keychain-db
+*.p12
+*.pem
+*.pfx
+.mirroring-signing/
 classes_zxing.jar
 
 build/

@@ -8,6 +8,7 @@ struct HomeView: View {
     let usbDevices: [USBDeviceManager.USBDevice]
     let reverseTunnelActive: Bool
     let wifiDeviceIds: Set<String>
+    let identityChangedIds: Set<String>
     @Environment(\.palette) private var palette
 
     init(state: HomeUiState,
@@ -16,7 +17,8 @@ struct HomeView: View {
          onRetry: @escaping () -> Void,
          usbDevices: [USBDeviceManager.USBDevice] = [],
          reverseTunnelActive: Bool = false,
-         wifiDeviceIds: Set<String> = []) {
+         wifiDeviceIds: Set<String> = [],
+         identityChangedIds: Set<String> = []) {
         self.state = state
         self.onPair = onPair
         self.onOpenMirroringWindow = onOpenMirroringWindow
@@ -24,6 +26,7 @@ struct HomeView: View {
         self.usbDevices = usbDevices
         self.reverseTunnelActive = reverseTunnelActive
         self.wifiDeviceIds = wifiDeviceIds
+        self.identityChangedIds = identityChangedIds
     }
 
     var body: some View {
@@ -97,11 +100,15 @@ struct HomeView: View {
                     ForEach(pairedDevices) { device in
                         let transports = transports(for: device)
                         let connected = !transports.isEmpty
+                        let identityChanged = identityChangedIds.contains(device.id)
                         DeviceCardView(
                             name: device.name,
                             meta: "Android phone",
-                            statusLabel: connected ? "Connected" : statusLabel(for: device.status),
-                            statusTone: connected ? .success : (device.status == .offline || device.status == .paired ? .neutral : .success),
+                            statusLabel: identityChanged
+                                ? "Identity changed, pair again"
+                                : (connected ? "Connected" : statusLabel(for: device.status)),
+                            statusTone: (connected && !identityChanged) ? .success
+                                : (device.status == .offline || device.status == .paired || identityChanged ? .neutral : .success),
                             actionTitle: "Open mirroring window",
                             action: onOpenMirroringWindow,
                             transports: transports

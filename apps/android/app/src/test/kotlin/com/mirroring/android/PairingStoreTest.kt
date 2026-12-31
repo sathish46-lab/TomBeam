@@ -123,6 +123,19 @@ class PairingStoreTest {
     }
 
     @Test
+    fun rePairingReplacesOldMacRecordWithoutDuplicates() {
+        val store = PairingStore()
+        store.addPairedDevice("mac-1", "Mac", "macos", "fp-old", "10.0.0.2", 8443)
+        store.addPairedDevice("mac-2", "Mac", "macos", "fp-new", "10.0.0.2", 8443)
+
+        val snapshot = store.pairedDevicesSnapshot
+        assertEquals(1, snapshot.size)
+        assertTrue(snapshot.containsKey("mac-2"))
+        assertFalse(snapshot.containsKey("mac-1"))
+        assertEquals("fp-new", snapshot["mac-2"]?.fingerprint)
+    }
+
+    @Test
     fun clearTokens() {
         val store = PairingStore()
         store.generateToken()

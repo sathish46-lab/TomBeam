@@ -1,0 +1,130 @@
+TomBeam privacy policy
+
+Last updated: 30 Dec 2026
+
+The short version
+
+TomBeam does not collect, store or receive your personal information. It sends your phone’s screen, audio and clipboard straight to your own Mac and nowhere else.
+
+- No account, sign-in, email address or phone number.
+- No servers. The developer receives nothing from you.
+- No ads, analytics, crash reporting or tracking.
+- Everything travels between your two paired devices, over your local network or a USB cable.
+- Your screen and audio are shown live and are never saved.
+- Clipboard sharing is off until you turn it on, one direction at a time.
+
+What TomBeam does
+
+TomBeam shows your Android phone’s screen on your Mac. It is two apps, one for Android and one for macOS. You pair them once by scanning a QR code. After that you can share your phone’s screen and audio and, if you choose, your clipboard.
+
+The apps are made by Sathish46 (“we”, “us”). This policy covers both apps and describes how they work today.
+
+Information the apps handle
+
+The apps handle the information below only to make mirroring work. It stays on your devices or goes only to the device you paired.
+
+| Information | Why | Where it goes | How long it is kept |
+| Screen video | Show your phone’s screen on your Mac | Your paired Mac only, over your local network or a USB cable | Not saved. Held in memory during the session. |
+| Audio your phone plays | Play your phone’s sound on your Mac | Your paired Mac only | Not saved. Held in memory during the session. |
+| Clipboard text, formatting and images (optional, off by default) | Copy on one device and paste on the other | Your paired device only | Not logged. On Android, an image may sit briefly in the app’s private cache. |
+| Pairing details: a one-time token in the QR code (valid 60 seconds) and each device’s certificate fingerprint | Check that the two devices are the ones you paired | Exchanged between the two devices | The token is used once. Fingerprints are kept until you forget the device or uninstall. |
+| Device identifiers and names: an ID the app creates from its own certificate, your phone model and your Mac’s name | Show which device is paired | Sent to the paired device | Kept until you forget the device or uninstall. |
+| Cryptographic keys | Prove each device’s identity | Private keys never leave the device | Kept while the app is installed. |
+| Network details: IP addresses, ports and local discovery announcements | Find and connect to your paired device | Your local network only | Not stored. |
+| Settings: appearance, clipboard switches, connection mode | Remember your choices | Stay on the device | Until you change them or uninstall. |
+| Diagnostic logs | Help find problems | Stay on the device | Cleared by the operating system. |
+
+The logs record events such as connection status, error codes, connection statistics (frame rate, bitrate and delay), IP addresses, device names and shortened 8-character identifiers. They never contain full tokens, full fingerprints, private keys or clipboard content. Logs stay on your device unless you export them yourself.
+
+What we do not collect
+
+The apps do not ask for or use any of the following:
+
+- Your name, email address or phone number.
+- Your location or contacts.
+- An advertising ID, Android ID or other hardware identifier.
+- Your Wi-Fi network name or MAC address.
+
+The apps contain no analytics, advertising or crash-reporting software. They make one internet request: a check for a newer version on GitHub Releases at the frequency you choose in Settings (At launch, Once a day, Once a week, Once a month, Silent, or Never; default Once a day), plus whenever you tap "Check for updates". That request includes no account, token, device identifier or personal information, and fails silently when offline. The open-source libraries they use, for QR scanning and certificate handling, run on your device and send nothing anywhere.
+
+How information moves and is protected
+
+Your information travels only between your two paired devices, and it is encrypted on the way.
+
+- Where it goes. Over your local network (Wi-Fi) or a USB cable. Nothing passes through servers of ours, because we run none.
+- Pairing. You scan a QR code that holds a single-use token. The token expires after 60 seconds, and after 5 wrong attempts pairing locks until a new code is shown. The code also carries the Mac’s certificate fingerprint, so the phone can confirm it is talking to your Mac.
+- Mutual authentication. Both devices prove who they are with certificates (mutual TLS), and each talks only to the device it paired with.
+- Video and audio. Sent over that same authenticated, encrypted connection. An optional UDP mode, off by default, encrypts each packet with AES-128-GCM.
+- Clipboard. Sent over the authenticated, encrypted connection to your paired device only.
+- Keys. Private keys are kept in the Android Keystore and the macOS Keychain and never leave the device. Android backup is turned off for the app, so its data is not copied to cloud backups.
+
+Some things are visible on your local network. Discovery announcements are not encrypted and include the service name, a device identifier and your Mac’s name. Others on the same network can also see that two devices are exchanging data and how much, but not what it contains. No system is perfectly secure, so keep your devices updated and pair only on networks you trust.
+
+Permissions and why
+
+The apps ask for each permission only for the feature named below. You can change any of them in your system settings at any time.
+
+Android
+
+| Permission | Used for | If you deny it |
+| Camera | Scanning the pairing QR code | You cannot scan the code. |
+| Record audio | Capturing the audio your phone plays, to send to your Mac | Video still works, without sound. |
+| Screen capture (Android asks every time you start sharing) | Sharing your screen | Sharing cannot start. |
+| Notifications | Showing a notification with a Stop button while you share | The Stop notification may not be shown. |
+| Network access (Android lists this as “internet”, plus Wi-Fi state and multicast) | Finding your Mac and connecting to it on your local network | The phone cannot connect to your Mac. |
+| Foreground service and wake lock | Keeping sharing and Wi-Fi active while you share | Sharing may stop when the app is in the background. |
+
+macOS
+
+| Permission | Used for | If you deny it |
+| Local Network | Finding your phone and connecting to it | The Mac cannot find or connect to your phone. |
+| Clipboard access | Reading the clipboard when you turn clipboard sharing on. macOS may ask you to allow it. | Clipboard sharing from the Mac does not work. |
+| Screen Recording | Shown in Settings. macOS asks for it only for features that capture your Mac’s screen. Showing your phone on your Mac does not capture your Mac’s screen. | No effect on phone-to-Mac mirroring. |
+
+What your Mac can see while you share
+
+While you share, your Mac shows your whole phone screen, including notifications, messages and anything private on it.
+
+- Turn on Do Not Disturb before sharing if you do not want notification content to appear.
+- Some apps block screen capture, such as banking and video apps. They appear black on your Mac, and their sound can be silent.
+- Your phone shows a notification with a Stop button for as long as you share, and Android asks for screen-capture permission each time you start.
+- TomBeam does not record, screenshot or save what your Mac displays. Another app on your Mac, or a person looking at your Mac, can still capture it, so share only on a Mac you trust.
+
+Sharing and third parties
+
+We do not sell, rent or share your information, because we do not have it. The only recipient is the device you paired.
+
+The apps include no third-party analytics, advertising or tracking services. Google and Apple handle their own data under their own policies, for example when you download the apps from their stores or approve a system permission.
+
+Retention and deletion
+
+Screen, audio and clipboard data exist only while you use them. The apps keep pairing information until you remove it.
+
+- Screen video and audio. Held in memory and released when sharing stops or the connection ends.
+- Clipboard. Held in memory while it is sent. On Android, an image may sit briefly in the app’s private cache. Turning a direction off clears its temporary state.
+- Pairing information. Paired-device fingerprints, IDs and names are kept until you choose Forget in Settings on a device, or uninstall the app.
+- Keys. Each app’s own keys are kept while the app is installed on that device.
+
+To remove everything, choose Forget for the device in Settings on both apps, then uninstall them. Uninstalling the Android app removes its data and keys. On a Mac, deleting the app does not automatically remove its Keychain items, so remove them in Keychain Access if you want them gone. We hold no copy of any of this, so there is nothing for us to delete.
+
+Your choices and rights
+
+You control what the apps do on your devices.
+
+- Turn clipboard sharing on or off in Settings, separately for each direction. Both are off by default.
+- Stop sharing at any time with the Stop button in the phone’s notification, or Stop Mirroring in the Mac’s menu bar.
+- Forget any paired device in Settings.
+- Withdraw any permission in your system settings.
+
+Because we do not collect or store your personal information, we have nothing to give you access to, correct, export or delete. If the law where you live gives you rights over personal data and you believe we hold some, contact us using the details below and we will respond.
+
+Children, changes and contact
+
+The apps are not directed to children, and we do not knowingly collect information from anyone, including children.
+
+If we change how the apps handle information, for example by adding a feature that uses the internet, we will update this policy and the date at the top.
+
+Contact: Sathish46
+
+- GitHub: github.com/sathish46-lab/tombeam. To report a problem or suggest a feature, open a discussion there and we will talk it through.
+- Website: sathish46.in

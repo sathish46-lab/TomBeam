@@ -64,6 +64,30 @@
     <string name="pair_error_failed_title">Couldn\'t pair with that Mac</string>
     <string name="pair_error_failed_body">Make sure both devices are on the same Wi-Fi network and try again.</string>
     <string name="pair_error_failed_action">Try again</string>
+
+    <string name="pair_error_identity_changed_title">Identity changed</string>
+    <string name="pair_error_identity_changed_body">This Mac\'s identity has changed. Pair again to re-establish trust.</string>
+    <string name="pair_error_identity_changed_action">Pair again</string>
+
+    <string name="settings_update_available">Update available</string>
+    <string name="settings_update_available_version">Update available: v%1$s</string>
+    <string name="settings_update_download">Download</string>
+    <string name="settings_check_for_updates">Check for updates</string>
+    <string name="settings_checking_for_updates">Checking…</string>
+    <string name="settings_updates_title">Updates</string>
+    <string name="settings_update_frequency_title">Check for updates</string>
+    <string name="settings_update_frequency_at_launch">At launch</string>
+    <string name="settings_update_frequency_daily">Once a day</string>
+    <string name="settings_update_frequency_weekly">Once a week</string>
+    <string name="settings_update_frequency_monthly">Once a month</string>
+    <string name="settings_update_frequency_silent">Silent</string>
+    <string name="settings_update_frequency_never">Never</string>
+    <string name="settings_update_frequency_at_launch_detail">Checks every time Mirroring starts.</string>
+    <string name="settings_update_frequency_daily_detail">Checks at most once every 24 hours.</string>
+    <string name="settings_update_frequency_weekly_detail">Checks at most once every 7 days.</string>
+    <string name="settings_update_frequency_monthly_detail">Checks at most once every 30 days.</string>
+    <string name="settings_update_frequency_silent_detail">Checks quietly once a day and shows the result in Settings only.</string>
+    <string name="settings_update_frequency_never_detail">Turns off automatic checks. You can still check manually.</string>
     <string name="pair_verify_fingerprint_title">Verify Mac certificate</string>
     <string name="pair_verify_fingerprint_body">Confirm the fingerprint below matches the one shown on your Mac\'s screen, next to the check code.</string>
     <string name="pair_fingerprint_label">Mac certificate fingerprint</string>

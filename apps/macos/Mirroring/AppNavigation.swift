@@ -85,7 +85,10 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
 /// Single source of truth for external links. The app only hands these URLs
 /// to the system browser; it never connects to them itself.
 enum AppLinks {
+    static let repo = "sathish46-lab/TomBeam"
     static let privacyPolicyURL = URL(string: "https://tombeam.tomweb.in/privacy")!
+    static let releasePageURL = URL(string: "https://github.com/\(repo)/releases/latest")!
+    static let bugReportURL = URL(string: "https://github.com/\(repo)/issues/new?template=bug_report.yml")!
 }
 
 /// Holds main-window navigation so the menu bar can open Pair/Settings even

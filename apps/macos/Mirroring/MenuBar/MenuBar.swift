@@ -24,7 +24,8 @@ struct MenuBarStatusModel {
         stats: DebugStats?,
         videoSize: CGSize,
         clipboardSendEnabled: Bool,
-        clipboardReceiveEnabled: Bool
+        clipboardReceiveEnabled: Bool,
+        identityChangedDeviceIds: Set<String> = []
     ) -> Status {
         let connectedTransports = pairedDevices
             .compactMap { device -> (DeviceSummary, [String])? in
@@ -52,6 +53,9 @@ struct MenuBarStatusModel {
         case .idle:
             if pairedDevices.isEmpty {
                 title = "No paired devices"
+                subtitle = nil
+            } else if let changed = pairedDevices.first(where: { identityChangedDeviceIds.contains($0.id) }) {
+                title = "\(changed.name) — Identity changed, pair again"
                 subtitle = nil
             } else if !primaryTransports.isEmpty {
                 title = "\(peerName) — Connected"
@@ -148,6 +152,7 @@ struct MenuBarMenu: View {
     @EnvironmentObject private var usbManager: USBDeviceManager
     @EnvironmentObject private var phonePresence: PhonePresenceDiscovery
     @EnvironmentObject private var router: AppNavigationRouter
+    @EnvironmentObject private var updateChecker: UpdateChecker
     @Environment(MirroringSessionHandler.self) private var sessionHandler
     @Environment(\.openWindow) private var openWindow
 
@@ -160,7 +165,8 @@ struct MenuBarMenu: View {
             stats: sessionHandler.debugStats,
             videoSize: sessionHandler.videoSize,
             clipboardSendEnabled: sessionHandler.clipboardSendEnabled,
-            clipboardReceiveEnabled: sessionHandler.clipboardReceiveEnabled
+            clipboardReceiveEnabled: sessionHandler.clipboardReceiveEnabled,
+            identityChangedDeviceIds: pairingViewModel.identityChangedDeviceIds
         )
 
         VStack(alignment: .leading, spacing: 8) {
@@ -196,6 +202,13 @@ struct MenuBarMenu: View {
                         .foregroundStyle(.secondary)
                 }
                 .disabled(true)
+            }
+
+            if updateChecker.showsUpdateInMenuBar, let latest = updateChecker.latestVersion {
+                Button("Update available v\(latest)") {
+                    NSWorkspace.shared.open(AppLinks.releasePageURL)
+                }
+                .font(.mirroringCaption)
             }
 
             Divider()

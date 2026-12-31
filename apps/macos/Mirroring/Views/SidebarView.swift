@@ -17,16 +17,45 @@ struct SidebarView: View {
 
             Divider()
 
-            Button {
-                NSWorkspace.shared.open(AppLinks.privacyPolicyURL)
-            } label: {
-                Label("Privacy Policy", systemImage: "arrow.up.right.square")
+            VStack(alignment: .leading, spacing: 2) {
+                SidebarIconButton(
+                    systemImage: "bug",
+                    accessibilityLabel: "Bug Report, opens GitHub issue page",
+                    help: "Bug Report"
+                ) {
+                    NSWorkspace.shared.open(AppLinks.bugReportURL)
+                }
+                SidebarIconButton(
+                    systemImage: "arrow.up.right.square",
+                    accessibilityLabel: "Privacy Policy, opens in browser",
+                    help: "Privacy Policy"
+                ) {
+                    NSWorkspace.shared.open(AppLinks.privacyPolicyURL)
+                }
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .accessibilityLabel("Privacy Policy, opens in browser")
         }
+    }
+}
+
+private struct SidebarIconButton: View {
+    let systemImage: String
+    let accessibilityLabel: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
     }
 }

@@ -7,54 +7,108 @@ import X509
 
 /// The Mac's P-256 key and self-signed certificate, kept in the Keychain.
 ///
-/// The private key is stored as a *persistent* Keychain item (`kSecClassKey`,
-/// `kSecAttrIsPermanent`) so macOS can cache the user's "allow" decision after
-/// the first prompt. Later launches read the key back by reference (`kSecReturnRef`)
-/// which never re-prompts, and TLS signing reuses the already-allowed key.
+/// The private key is stored as a persistent Keychain item
+/// (`kSecClassKey`, `kSecAttrIsPermanent`) so macOS can cache the user's
+/// "allow" decision after the first prompt. The certificate DER is stored
+/// as a separate `kSecClassGenericPassword` item so the fingerprint stays
+/// stable across launches and updates.
+///
+/// Both are loaded together. If either is missing
+/// (`errSecItemNotFound`) a new identity is created. If either load fails
+/// for any other reason (locked, access denied) the error is surfaced and
+/// no new identity is generated. A key that does not match the stored
+/// certificate is also replaced with a fresh identity.
 enum CertificateStore {
-    private static let service = "com.mirroring.macos.identity"
-    private static let keyTag = "com.mirroring.macos.identity-key"
-    private static let certTag = "com.mirroring.macos.identity-cert"
+    struct Names {
+        let service: String
+        let keyTag: String
+        let certAccount: String
+
+        static let production = Names(
+            service: "com.mirroring.macos.identity",
+            keyTag: "com.mirroring.macos.identity-key",
+            certAccount: "identity-cert"
+        )
+    }
+
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "CertificateStore")
+
+    /// Last load error, if any. Surfaced to the UI so the user knows why
+    /// TLS is unavailable.
+    static var loadError: String? { _loadError }
+    private static var _loadError: String? = nil
 
     static var certDer: Data? { material?.der }
 
     /// SHA-256 of the DER certificate, 64 lowercase hex characters.
     static var fingerprintHex: String {
         guard let der = certDer else { return "" }
-        return SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
+        return sha256Hex(der)
     }
 
     static var deviceId: String { String(fingerprintHex.prefix(32)) }
 
+    /// Holds the persistent private key and the matching certificate DER.
+    private static let material: (key: SecKey, der: Data)? = {
+        do { return try loadOrCreateIdentity(names: .production) }
+        catch {
+            _loadError = String(describing: error)
+            os_log("CertificateStore: identity unavailable: %{public}@",
+                   log: log, type: .error, String(describing: error))
+            return nil
+        }
+    }()
+
     static let secIdentity: SecIdentity? = {
-        guard let (key, der) = material,
-              let cert = SecCertificateCreateWithData(nil, der as CFData) else {
+        guard let (key, der) = material else { return nil }
+        guard let cert = SecCertificateCreateWithData(nil, der as CFData) else {
+            _loadError = "CertificateStore: certificate rejected by Security framework"
             os_log("CertificateStore: certificate rejected by Security framework", log: log, type: .error)
             return nil
         }
         guard let identity = SecIdentityCreate(nil, cert, key) else {
+            _loadError = "CertificateStore: SecIdentityCreate returned nil"
             os_log("CertificateStore: SecIdentityCreate returned nil", log: log, type: .error)
             return nil
         }
-        os_log("CertificateStore: identity created successfully", log: log, type: .info)
+        os_log("CertificateStore: identity loaded", log: log, type: .info)
         return identity
     }()
 
-    /// Holds the persistent private key and the matching certificate DER.
-    private static let material: (key: SecKey, der: Data)? = {
-        do { return try loadOrCreate() }
-        catch {
-            os_log("CertificateStore failed: %{public}@", log: log, type: .error, String(describing: error))
-            return nil
-        }
-    }()
+    // MARK: - Identity load / create
 
-    /// Loads the persistent private key from the Keychain, creating it once if
-    /// absent. Reading it back by reference never prompts; only the very first
-    /// signing operation shows one "allow" dialog which macOS then caches.
-    private static func loadOrCreateKey() throws -> SecKey {
-        let tagData = keyTag.data(using: .utf8)!
+    static func loadOrCreateIdentity(names: Names) throws -> (key: SecKey, der: Data) {
+        try resolveIdentity(
+            loadKey: { try loadKey(tag: names.keyTag) },
+            loadCert: { try loadCert(service: names.service, account: names.certAccount) },
+            create: { try createFreshIdentity(names: names) }
+        )
+    }
+
+    /// Pure decision step: create only when an item is missing or the loaded
+    /// key/certificate pair does not match. Every other error is rethrown.
+    static func resolveIdentity(
+        loadKey: () throws -> SecKey,
+        loadCert: () throws -> Data,
+        create: () throws -> (key: SecKey, der: Data)
+    ) throws -> (key: SecKey, der: Data) {
+        do {
+            let key = try loadKey()
+            let der = try loadCert()
+            guard publicKeyMatches(key: key, certDer: der) else {
+                return try create()
+            }
+            return (key, der)
+        } catch CertificateStoreError.itemNotFound {
+            return try create()
+        }
+    }
+
+    /// Loads the persistent private key from the Keychain.
+    /// Throws `itemNotFound` if no key exists, or `keychainError` on any
+    /// other Keychain failure (locked, access denied, etc.).
+    private static func loadKey(tag: String) throws -> SecKey {
+        let tagData = tag.data(using: .utf8)!
         let query: [CFString: Any] = [
             kSecClass: kSecClassKey,
             kSecAttrApplicationTag: tagData,
@@ -64,10 +118,22 @@ enum CertificateStore {
             kSecMatchLimit: kSecMatchLimitOne,
         ]
         var ref: CFTypeRef?
-        if SecItemCopyMatching(query as CFDictionary, &ref) == errSecSuccess {
+        let status = SecItemCopyMatching(query as CFDictionary, &ref)
+        if status == errSecSuccess {
+            guard let ref else {
+                throw CertificateStoreError.keychainError(errSecDecode)
+            }
             return ref as! SecKey
         }
+        if isNotFound(status) {
+            throw CertificateStoreError.itemNotFound
+        }
+        throw CertificateStoreError.keychainError(status)
+    }
 
+    /// Creates a new persistent private key in the Keychain.
+    private static func createKey(names: Names) throws -> SecKey {
+        let tagData = names.keyTag.data(using: .utf8)!
         let createAttrs: [CFString: Any] = [
             kSecClass: kSecClassKey,
             kSecAttrApplicationTag: tagData,
@@ -78,9 +144,6 @@ enum CertificateStore {
                 kSecAttrIsExtractable: true,
                 kSecAttrApplicationTag: tagData,
                 kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlock,
-                // Do not prompt while creating the key. macOS prompts once on
-                // the first TLS signing use instead ("Always Allow" makes all
-                // later uses silent), so the user sees one prompt total.
                 kSecUseAuthenticationUI: kSecUseAuthenticationUIFail,
             ],
         ] as [CFString: Any]
@@ -89,29 +152,52 @@ enum CertificateStore {
             os_log("CertificateStore: persistent private key saved to Keychain", log: log, type: .info)
             return key
         }
-
-        // Fallback: ephemeral in-memory key. Used when the environment does not
-        // allow permanent Keychain keys (e.g. unsigned XCTest runner). Real Mac
-        // runs use the persistent key above, so this path does not affect the
-        // single-prompt behaviour for shipped builds.
-        let cryptoKey = P256.Signing.PrivateKey()
-        let keyData = cryptoKey.x963Representation
-        let attrs: [CFString: Any] = [
-            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeyClass: kSecAttrKeyClassPrivate,
-            kSecAttrKeySizeInBits: 256,
-        ]
-        guard let ephemeral = SecKeyCreateWithData(keyData as CFData, attrs as CFDictionary, nil) else {
-            throw CertificateStoreError.keyCreationFailed(error?.takeRetainedValue() as Error? ?? NSError(domain: NSOSStatusErrorDomain, code: -1))
-        }
-        return ephemeral
+        let cfError = error?.takeRetainedValue()
+        throw CertificateStoreError.keyCreationFailed(cfError as Error? ?? NSError(domain: NSOSStatusErrorDomain, code: -1))
     }
 
-    /// Builds and returns the self-signed certificate DER for `key`. The
-    /// certificate is rebuilt every launch so it always matches `key`; reading
-    /// a cached certificate from the Keychain risks a key/cert mismatch that
-    /// would make `SecIdentityCreate` fail.
-    private static func loadOrCreateCert(for key: SecKey) throws -> Data {
+    /// Loads the certificate DER from the Keychain.
+    private static func loadCert(service: String, account: String) throws -> Data {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+            kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess {
+            guard let data = item as? Data, !data.isEmpty else {
+                throw CertificateStoreError.itemNotFound
+            }
+            return data
+        }
+        if isNotFound(status) {
+            throw CertificateStoreError.itemNotFound
+        }
+        throw CertificateStoreError.keychainError(status)
+    }
+
+    /// Saves the certificate DER to the Keychain.
+    private static func saveCert(service: String, account: String, der: Data) throws {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var addQuery = query
+        addQuery[kSecValueData] = der as CFData
+        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        if status != errSecSuccess {
+            throw CertificateStoreError.keychainError(status)
+        }
+        os_log("CertificateStore: certificate DER saved to Keychain", log: log, type: .info)
+    }
+
+    /// Creates a self-signed certificate DER for the given key.
+    private static func createCert(for key: SecKey) throws -> Data {
         let privateKey = try Certificate.PrivateKey(key)
         let name = try DistinguishedName { CommonName("Mirroring Mac") }
         let certificate = try Certificate(
@@ -133,43 +219,71 @@ enum CertificateStore {
         return Data(serializer.serializedBytes)
     }
 
-    private static func loadOrCreate() throws -> (key: SecKey, der: Data) {
-        do {
-            let key = try loadOrCreateKey()
-            let der = try loadOrCreateCert(for: key)
-            return (key, der)
-        } catch {
-            // A previously persisted key may not be usable (e.g. created without
-            // extractable access in an earlier run). Remove it and rebuild once.
-            deletePersistentIdentity()
-            let key = try loadOrCreateKey()
-            let der = try loadOrCreateCert(for: key)
-            return (key, der)
+    /// Returns true if the certificate's public key matches the private key.
+    private static func publicKeyMatches(key: SecKey, certDer: Data) -> Bool {
+        guard let cert = SecCertificateCreateWithData(nil, certDer as CFData) else {
+            return false
         }
+        guard let certPublicKey = SecCertificateCopyKey(cert) else {
+            return false
+        }
+        var error: Unmanaged<CFError>?
+        guard let keyPublicKey = SecKeyCopyPublicKey(key),
+              let keyData = SecKeyCopyExternalRepresentation(keyPublicKey, &error) as Data?,
+              let certKeyData = SecKeyCopyExternalRepresentation(certPublicKey, &error) as Data? else {
+            return false
+        }
+        return keyData == certKeyData
     }
 
-    private static func deletePersistentIdentity() {
-        let keyTagData = keyTag.data(using: .utf8)!
-        let certTagData = certTag.data(using: .utf8)!
+    /// Creates a brand-new identity (key + certificate) and stores both.
+    private static func createFreshIdentity(names: Names) throws -> (key: SecKey, der: Data) {
+        deletePersistentIdentity(names: names)
+        let key = try createKey(names: names)
+        let der = try createCert(for: key)
+        try saveCert(service: names.service, account: names.certAccount, der: der)
+        return (key, der)
+    }
+
+    /// Removes both the private key and certificate from the Keychain.
+    /// The app must be restarted to generate a new identity.
+    static func resetIdentity() {
+        deletePersistentIdentity(names: .production)
+        _loadError = nil
+        os_log("CertificateStore: identity reset — restart the app to generate a new one", log: log, type: .info)
+    }
+
+    static func deleteIdentity(names: Names) {
+        deletePersistentIdentity(names: names)
+    }
+
+    /// Removes both the private key and certificate from the Keychain.
+    private static func deletePersistentIdentity(names: Names) {
+        let keyTagData = names.keyTag.data(using: .utf8)!
         let keyQuery: [CFString: Any] = [
             kSecClass: kSecClassKey,
             kSecAttrApplicationTag: keyTagData,
         ]
         let certQuery: [CFString: Any] = [
-            kSecClass: kSecClassCertificate,
-            kSecAttrApplicationTag: certTagData,
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: names.service,
+            kSecAttrAccount: names.certAccount,
         ]
         SecItemDelete(keyQuery as CFDictionary)
         SecItemDelete(certQuery as CFDictionary)
     }
-}
 
-private enum CertificateStoreError: Error {
-    case keyCreationFailed(Error)
-}
+    private static func isNotFound(_ status: OSStatus) -> Bool {
+        status == errSecItemNotFound
+    }
 
-extension CertificateStore {
     static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
+}
+
+enum CertificateStoreError: Error {
+    case itemNotFound
+    case keychainError(OSStatus)
+    case keyCreationFailed(Error)
 }

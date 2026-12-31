@@ -18,7 +18,7 @@ Directions, one at a time: Android → Mac first, then Mac → Android. Out of s
 - **Signaling** is JSON over WebSocket (`wss`). No SDP, ICE, STUN or TURN.
 - **Media** is raw H.264/HEVC over mutual-TLS TCP on Wi-Fi. Android connects to the Mac's `media_port` from `session_answer`; the sender pins the Mac certificate, presents its Android Keystore client certificate, and sends `MRM1 <session_id> <token>\n` before any frame. The Mac replies `MRM1 OK\n` only after verifying session ID + single-use token + peer certificate. TCP packetization/pace (<=1200 bytes) is completed in Phase 4.
 - **USB** is a separate transport module that carries the same codec and media packet format through the adb tunnel. Removing the USB module must not break Wi-Fi. USB-only media is not implemented in S1.
-- All traffic stays on the local network. There are no cloud services, accounts, or internet relays.
+- All traffic stays on the local network. There are no cloud services, accounts, or internet relays. The only internet request is a check for updates at GitHub Releases using the frequency chosen in Settings (At launch, Once a day, Once a week, Once a month, Silent, or Never; default Once a day); it fails silently when offline.
 
 ## Media pipeline (Wi-Fi, raw H.264/HEVC)
 

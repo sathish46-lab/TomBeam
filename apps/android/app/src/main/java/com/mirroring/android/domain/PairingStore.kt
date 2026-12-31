@@ -90,6 +90,12 @@ class PairingStore(
         port: Int = 0,
     ) {
         synchronized(lock) {
+            if (platform == "macos") {
+                val stale = pairedDevices.filterValues {
+                    it.deviceId != deviceId && it.platform == platform && it.name == name
+                }.keys
+                pairedDevices.keys.removeAll(stale)
+            }
             pairedDevices[deviceId] = PairedDevice(deviceId, name, platform, fingerprint, host, port)
         }
         savePairedDevices()
