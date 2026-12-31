@@ -289,17 +289,6 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodyLarge,
                             color = palette.text,
                         )
-                        Button(
-                            onClick = {
-                                context.startActivity(
-                                    android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                                        data = android.net.Uri.parse(UpdateChecker.RELEASES_URL)
-                                    }
-                                )
-                            }
-                        ) {
-                            Text(text = stringResource(R.string.settings_update_download))
-                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(

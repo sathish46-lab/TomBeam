@@ -110,10 +110,11 @@ build_mac() {
   need xcodegen "brew install xcodegen"
   local dd="$ROOT/.build/mac"
   (cd "$ROOT/apps/macos" && xcodegen generate)
-  xcodebuild -project "$ROOT/apps/macos/Mirroring.xcodeproj" -scheme Mirroring \
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    xcodebuild -project "$ROOT/apps/macos/Mirroring.xcodeproj" -scheme Mirroring \
     -configuration Release -derivedDataPath "$dd" -destination 'platform=macOS,arch=arm64' \
     CODE_SIGNING_ALLOWED=NO clean build
-  rm -rf "$DIST/Mirroring.app" "$DIST/Mirroring.dmg"
+  rm -rf "$DIST/Mirroring.app" "$DIST/Mirroring.dmg" "$DIST/appcast.xml"
   cp -R "$dd/Build/Products/Release/Mirroring.app" "$DIST/"
   prepare_mac_signing
   trap restore_mac_signing_keychains EXIT
@@ -130,6 +131,40 @@ build_mac() {
   ln -s /Applications "$stage/Applications"
   hdiutil create -volname Mirroring -srcfolder "$stage" -ov -format UDZO "$DIST/Mirroring.dmg"
   rm -rf "$stage"
+
+  local sparkle_bin="${SPARKLE_BIN:-$HOME/.mirroring-signing/sparkle/bin}"
+  [ -x "$sparkle_bin/sign_update" ] || die "Sparkle sign_update not found at $sparkle_bin. Set SPARKLE_BIN."
+  local -a sparkle_key_args=()
+  [ -n "${SPARKLE_ED_KEY_FILE:-}" ] && sparkle_key_args=(--ed-key-file "$SPARKLE_ED_KEY_FILE")
+  local repo="sathish46-lab/TomBeam"
+  local version build dmg_size dmg_sig pubdate
+  version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$DIST/Mirroring.app/Contents/Info.plist")"
+  build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$DIST/Mirroring.app/Contents/Info.plist")"
+  dmg_size="$(stat -f%z "$DIST/Mirroring.dmg")"
+  dmg_sig="$("$sparkle_bin/sign_update" "${sparkle_key_args[@]}" -p "$DIST/Mirroring.dmg" | tr -d '\n')"
+  [ -n "$dmg_sig" ] || die "Sparkle failed to sign Mirroring.dmg"
+  pubdate="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
+  cat > "$DIST/appcast.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Mirroring</title>
+    <link>https://github.com/${repo}/releases/latest</link>
+    <description>Mirroring updates</description>
+    <language>en</language>
+    <item>
+      <title>Mirroring ${version}</title>
+      <link>https://github.com/${repo}/releases/tag/v${version}</link>
+      <pubDate>${pubdate}</pubDate>
+      <sparkle:version>${build}</sparkle:version>
+      <sparkle:shortVersionString>${version}</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/${repo}/releases/download/v${version}/Mirroring.dmg" length="${dmg_size}" type="application/octet-stream" sparkle:version="${build}" sparkle:shortVersionString="${version}" sparkle:edSignature="${dmg_sig}" />
+    </item>
+  </channel>
+</rss>
+EOF
+  "$sparkle_bin/sign_update" "${sparkle_key_args[@]}" --disable-signing-warning "$DIST/appcast.xml"
 }
 
 [ "$TARGET" = "mac" ] || build_android

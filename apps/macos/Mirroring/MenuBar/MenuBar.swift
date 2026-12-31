@@ -206,7 +206,7 @@ struct MenuBarMenu: View {
 
             if updateChecker.showsUpdateInMenuBar, let latest = updateChecker.latestVersion {
                 Button("Update available v\(latest)") {
-                    NSWorkspace.shared.open(AppLinks.releasePageURL)
+                    updateChecker.checkForUpdates()
                 }
                 .font(.mirroringCaption)
             }

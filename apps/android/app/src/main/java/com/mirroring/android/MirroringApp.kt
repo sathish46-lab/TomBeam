@@ -7,6 +7,8 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -44,6 +47,7 @@ import com.mirroring.android.network.NetworkMonitor
 import com.mirroring.android.screen.ShareService
 import com.mirroring.android.screen.session.ShareSession
 import com.mirroring.android.screen.session.ShareSessionStatus
+import com.mirroring.android.ui.components.UpdateCardDialog
 import com.mirroring.android.ui.screens.HomeScreen
 import com.mirroring.android.ui.screens.MirroringScreen
 import com.mirroring.android.ui.screens.PairScreen
@@ -221,6 +225,8 @@ fun MirroringApp() {
             }
         }
 
+        val updateState by UpdateChecker.state.collectAsState()
+        Box(modifier = Modifier.fillMaxSize()) {
         NavHost(navController = navController, startDestination = "home") {
             composable("home") {
                 HomeScreen(
@@ -409,6 +415,25 @@ fun MirroringApp() {
                         clipboardReceiveEnabled = enabled
                         prefs.edit().putBoolean("clipboard_receive_enabled", enabled).apply()
                     },
+                )
+            }
+        }
+            updateState.card?.let { card ->
+                UpdateCardDialog(
+                    card = card,
+                    onClose = { UpdateChecker.dismissCard() },
+                    onUpdate = { UpdateChecker.downloadAndInstall(context) },
+                    onChangelog = {
+                        try {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    data = Uri.parse(card.releaseUrl ?: UpdateChecker.RELEASES_URL)
+                                }
+                            )
+                        } catch (_: android.content.ActivityNotFoundException) {
+                        }
+                    },
+                    onOpenSettings = { UpdateChecker.openInstallPermissionSettings(context) },
                 )
             }
         }

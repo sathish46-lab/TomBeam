@@ -122,22 +122,14 @@ struct SettingsView: View {
 
                 if updateChecker.isUpdateAvailable, let latest = updateChecker.latestVersion {
                     LabeledContent("Update available", value: latest)
-                    Button("Download") {
-                        NSWorkspace.shared.open(AppLinks.releasePageURL)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.mirroringCaption)
-                } else if updateChecker.isChecking {
-                    LabeledContent("Update check", value: "Checking…")
-                        .font(.mirroringCaption)
-                        .foregroundStyle(palette.textSecondary)
-                } else {
-                    Button("Check for updates") {
-                        updateChecker.checkForUpdates()
-                    }
-                    .buttonStyle(.plain)
-                    .font(.mirroringCaption)
                 }
+
+                Button(updateChecker.isChecking ? "Checking…" : "Check for updates") {
+                    updateChecker.checkForUpdates()
+                }
+                .buttonStyle(.plain)
+                .font(.mirroringCaption)
+                .disabled(updateChecker.isChecking)
             }
 
             Section("About") {
