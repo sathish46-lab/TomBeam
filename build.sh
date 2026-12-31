@@ -47,7 +47,7 @@ prepare_mac_signing() {
   local pass; pass="$(cat "$sign/codesign.pass")"
   [ -f "$kc" ] || security create-keychain -p "$pass" "$kc"
   security unlock-keychain -p "$pass" "$kc"
-  local cn="TomBeam Local Signing"
+  local cn="TomBeam Dev"
   local hash
   hash="$(security find-identity -v -p codesigning "$kc" | awk -v cn="$cn" 'index($0, cn) { print $2; exit }')"
   if [ -z "$hash" ]; then
@@ -58,7 +58,7 @@ distinguished_name = dn
 x509_extensions = ext
 prompt = no
 [dn]
-CN = TomBeam Local Signing
+CN = TomBeam Dev
 [ext]
 keyUsage = critical,digitalSignature
 extendedKeyUsage = critical,codeSigning
