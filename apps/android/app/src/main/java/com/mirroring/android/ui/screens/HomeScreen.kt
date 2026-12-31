@@ -165,18 +165,26 @@ private fun ConnectedDevices(
     ) {
         devices.forEach { device ->
             val isSharing = activeSharingDeviceId != null && activeSharingDeviceId == device.id && ShareSession.isSharing()
-            val statusLabel = when (device.status) {
-                DeviceStatus.Online -> stringResource(R.string.status_online)
-                DeviceStatus.Connected -> stringResource(R.string.status_connected)
-                DeviceStatus.Offline -> stringResource(R.string.status_offline)
-                DeviceStatus.Paired -> stringResource(R.string.status_paired)
+            val connected = device.transports.isNotEmpty()
+            val statusLabel = when {
+                isSharing -> stringResource(R.string.status_sharing)
+                connected -> stringResource(R.string.status_connected)
+                device.status == DeviceStatus.Online -> stringResource(R.string.status_online)
+                device.status == DeviceStatus.Connected -> stringResource(R.string.status_connected)
+                device.status == DeviceStatus.Offline -> stringResource(R.string.status_offline)
+                else -> stringResource(R.string.status_paired)
             }
-            val tone = if (device.status == DeviceStatus.Offline || device.status == DeviceStatus.Paired) StatusTone.Neutral else StatusTone.Success
+            val tone = when {
+                isSharing || connected -> StatusTone.Success
+                device.status == DeviceStatus.Offline || device.status == DeviceStatus.Paired -> StatusTone.Neutral
+                else -> StatusTone.Success
+            }
             DeviceCard(
                 name = device.name,
                 meta = stringResource(R.string.home_device_meta),
                 statusLabel = statusLabel,
                 statusTone = tone,
+                transports = device.transports,
                 actionLabel = stringResource(R.string.home_device_action),
                 onAction = {
                     if (isSharing) {
@@ -199,8 +207,13 @@ private fun ConnectedDevices(
 }
 
 private val previewDevices = listOf(
-    DeviceSummary(id = "phone-1", name = "Example phone", status = DeviceStatus.Connected),
-    DeviceSummary(id = "phone-2", name = "Work phone", status = DeviceStatus.Offline),
+    DeviceSummary(
+        id = "mac-1",
+        name = "Example Mac",
+        status = DeviceStatus.Paired,
+        transports = listOf("Wi-Fi"),
+    ),
+    DeviceSummary(id = "mac-2", name = "Work Mac", status = DeviceStatus.Paired),
 )
 
 @Composable

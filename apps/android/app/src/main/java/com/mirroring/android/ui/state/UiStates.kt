@@ -6,6 +6,7 @@ data class DeviceSummary(
     val id: String,
     val name: String,
     val status: DeviceStatus,
+    val transports: List<String> = emptyList(),
 )
 
 sealed interface HomeUiState {

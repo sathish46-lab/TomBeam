@@ -12,7 +12,7 @@ struct SidebarView: View {
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 240)
+            .navigationSplitViewColumnWidth(200)
             .accessibilityLabel("Sections")
 
             Divider()
@@ -29,11 +29,11 @@ struct SidebarView: View {
                     NSWorkspace.shared.open(AppLinks.privacyPolicyURL)
                 } label: {
                     Label("Privacy Policy", systemImage: "arrow.up.right.square")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .center)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 4)
                 .accessibilityLabel("Privacy Policy, opens in browser")
             }

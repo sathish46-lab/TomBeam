@@ -111,7 +111,15 @@ fun MirroringApp() {
         var autoStartSharing by remember { mutableStateOf(false) }
         var pairManualEntry by remember { mutableStateOf(false) }
         val pairedDevices = pairedDevicesMap.entries.map { entry ->
-            DeviceSummary(entry.key, entry.value.name, DeviceStatus.Paired)
+            val transports = buildList {
+                if (transportMode != TransportMode.USB && services.containsKey(entry.key)) {
+                    add("Wi-Fi")
+                }
+                if (transportMode != TransportMode.WIFI && usbSignalingHost != null) {
+                    add("USB")
+                }
+            }
+            DeviceSummary(entry.key, entry.value.name, DeviceStatus.Paired, transports)
         }
 
         LaunchedEffect(pairViewModel) {

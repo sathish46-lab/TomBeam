@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 enum UpdateCardLayout {
-    static let width: CGFloat = 420
-    static let height: CGFloat = 240
+    static let width: CGFloat = 340
+    static let height: CGFloat = 190
 }
 
 struct UpdateCardView: View {
@@ -29,27 +29,27 @@ struct UpdateCardView: View {
     private func content(for card: UpdateCardModel) -> some View {
         VStack(spacing: 0) {
             header(for: card)
-            Spacer().frame(height: 16)
+            Spacer().frame(height: 10)
             detail(for: card)
-            Spacer(minLength: 12)
+            Spacer(minLength: 8)
             actions(for: card)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 16)
-        .padding(.bottom, 18)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func header(for card: UpdateCardModel) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 56, height: 56)
-                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .accessibilityHidden(true)
             Text(title(for: card))
-                .font(.mirroringTitle)
+                .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(palette.text)
                 .lineLimit(2)
                 .minimumScaleFactor(0.85)
@@ -223,7 +223,7 @@ private struct CardButton: View {
             Text(title)
                 .font(.mirroringLabel)
                 .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 42)
+                .frame(maxWidth: .infinity, minHeight: 36)
         }
         .buttonStyle(UpdateCardButtonStyle(palette: palette))
     }

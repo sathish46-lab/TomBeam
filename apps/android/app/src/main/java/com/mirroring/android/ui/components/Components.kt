@@ -285,6 +285,7 @@ fun DeviceCard(
     actionLabel: String,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
+    transports: List<String> = emptyList(),
     phase: String? = null,
     isSharing: Boolean = false,
 ) {
@@ -317,10 +318,18 @@ fun DeviceCard(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            StatusBadge(
-                label = if (isSharing) stringResource(R.string.status_sharing) else statusLabel,
-                tone = if (isSharing) StatusTone.Success else statusTone,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusBadge(
+                    label = if (isSharing) stringResource(R.string.status_sharing) else statusLabel,
+                    tone = if (isSharing) StatusTone.Success else statusTone,
+                )
+                transports.forEach { transport ->
+                    StatusBadge(label = transport, tone = StatusTone.Success)
+                }
+            }
             Spacer(Modifier.height(16.dp))
             SecondaryButton(
                 text = if (isSharing) stringResource(R.string.home_device_stop_action) else actionLabel,
