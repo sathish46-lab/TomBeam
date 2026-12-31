@@ -1,6 +1,5 @@
 import Foundation
 import os
-import Security
 
 /// Persistence boundary for paired devices so unit tests can run without
 /// touching the user's real Keychain.
@@ -9,20 +8,24 @@ protocol PairingDevicePersistence {
     func save(_ devices: [PairingStore.PairedDevice])
 }
 
-struct KeychainPairingPersistence: PairingDevicePersistence {
-    private static let pairedService = "com.mirroring.macos.paired-devices"
-    private static let pairedAccount = "paired"
+struct FilePairingPersistence: PairingDevicePersistence {
+    private static let log = OSLog(subsystem: "com.mirroring.macos", category: "PairingStore")
+    private let fileURL: URL
+
+    init(fileURL: URL = FilePairingPersistence.defaultFileURL()) {
+        self.fileURL = fileURL
+    }
+
+    static func defaultFileURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base
+            .appendingPathComponent("Mirroring", isDirectory: true)
+            .appendingPathComponent("paired-devices.json")
+    }
 
     func load() -> [PairingStore.PairedDevice] {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.pairedService,
-            kSecAttrAccount: Self.pairedAccount,
-            kSecReturnData: true,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
+        guard let data = try? Data(contentsOf: fileURL),
               let array = try? JSONDecoder().decode([PairingStore.PairedDevice].self, from: data) else {
             return []
         }
@@ -30,16 +33,20 @@ struct KeychainPairingPersistence: PairingDevicePersistence {
     }
 
     func save(_ devices: [PairingStore.PairedDevice]) {
-        guard let data = try? JSONEncoder().encode(devices) else { return }
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.pairedService,
-            kSecAttrAccount: Self.pairedAccount,
-        ]
-        SecItemDelete(query as CFDictionary)
-        var item = query
-        item[kSecValueData] = data
-        _ = SecItemAdd(item as CFDictionary, nil)
+        do {
+            let directory = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let data = try JSONEncoder().encode(devices)
+            try data.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        } catch {
+            os_log("PairingStore: failed to save paired devices: %{public}@",
+                   log: Self.log, type: .error, error.localizedDescription)
+        }
     }
 }
 
@@ -56,7 +63,8 @@ final class InMemoryPairingPersistence: PairingDevicePersistence {
 
 /// Pairing token and paired-device store used by the Mac.
 /// Token validity and expiry are decided only by the Mac's clock.
-/// Paired devices are persisted in the Keychain so they survive app restart.
+/// Paired devices are persisted in Application Support so they survive app restart
+/// without triggering a second Keychain password prompt.
 class PairingStore {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "PairingStore")
 
@@ -87,7 +95,7 @@ class PairingStore {
     private let lock = NSLock()
     private let persistence: PairingDevicePersistence
 
-    init(persistence: PairingDevicePersistence = KeychainPairingPersistence()) {
+    init(persistence: PairingDevicePersistence = FilePairingPersistence()) {
         self.persistence = persistence
         loadPairedDevices()
     }

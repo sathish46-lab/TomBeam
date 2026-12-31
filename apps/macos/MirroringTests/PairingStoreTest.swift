@@ -153,4 +153,18 @@ final class PairingStoreTest: XCTestCase {
             XCTAssertEqual(reason, .locked)
         }
     }
+
+    func testFilePersistenceSurvivesReload() {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MirroringPairingTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("paired-devices.json")
+
+        let first = PairingStore(persistence: FilePairingPersistence(fileURL: fileURL))
+        first.addPairedDevice(deviceId: "abc123", name: "Phone", platform: "android", fingerprint: "AABBCC")
+
+        let reloaded = PairingStore(persistence: FilePairingPersistence(fileURL: fileURL))
+        XCTAssertTrue(reloaded.isPaired(deviceId: "abc123", fingerprint: "aabbcc"))
+        XCTAssertEqual(reloaded.pairedDevicesSnapshot["abc123"]?.name, "Phone")
+    }
 }
