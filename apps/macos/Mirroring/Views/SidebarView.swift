@@ -19,22 +19,26 @@ struct SidebarView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 SidebarIconButton(
-                    systemImage: "bug",
+                    systemImage: "ladybug",
                     accessibilityLabel: "Bug Report, opens GitHub issue page",
                     help: "Bug Report"
                 ) {
                     NSWorkspace.shared.open(AppLinks.bugReportURL)
                 }
-                SidebarIconButton(
-                    systemImage: "arrow.up.right.square",
-                    accessibilityLabel: "Privacy Policy, opens in browser",
-                    help: "Privacy Policy"
-                ) {
+                Button {
                     NSWorkspace.shared.open(AppLinks.privacyPolicyURL)
+                } label: {
+                    Label("Privacy Policy", systemImage: "arrow.up.right.square")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+                .accessibilityLabel("Privacy Policy, opens in browser")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
     }

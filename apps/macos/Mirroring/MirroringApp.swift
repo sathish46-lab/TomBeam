@@ -971,6 +971,7 @@ struct MirroringApp: App {
         .environmentObject(services.usbManager)
         .environmentObject(services.phonePresence)
         .environmentObject(router)
+        .environmentObject(updateChecker)
         .environment(services.sessionHandler)
 
         Window("Mirroring", id: "mirroring") {
@@ -981,6 +982,7 @@ struct MirroringApp: App {
         .environmentObject(services.usbManager)
         .environmentObject(services.phonePresence)
         .environmentObject(router)
+        .environmentObject(updateChecker)
         .environment(services.sessionHandler)
         .defaultSize(width: 900, height: 600)
         .defaultPosition(.center)
