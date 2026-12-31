@@ -220,12 +220,7 @@ final class UpdateChecker: NSObject, ObservableObject {
         do {
             try updater.start()
         } catch {
-            os_log(
-                "UpdateChecker: Sparkle failed to start: %{public}@",
-                log: Self.log,
-                type: .error,
-                error.localizedDescription
-            )
+            logError("UpdateChecker: Sparkle failed to start", error: error)
             return
         }
         self.updater = updater
@@ -250,7 +245,7 @@ final class UpdateChecker: NSObject, ObservableObject {
     private func autoCheck() {
         guard !isChecking, card == nil, pendingChoiceReply == nil else { return }
         guard let updater else {
-            os_log("UpdateChecker: automatic check skipped; updater unavailable", log: Self.log, type: .error)
+            logError("UpdateChecker: automatic check skipped; updater unavailable")
             return
         }
         guard updater.canCheckForUpdates else { return }
@@ -276,12 +271,14 @@ final class UpdateChecker: NSObject, ObservableObject {
             )
         )
         guard let updater else {
+            logError("UpdateChecker: manual check skipped; updater unavailable")
             manualCheckActive = false
             isChecking = false
             showCheckError()
             return
         }
         guard updater.canCheckForUpdates else {
+            logError("UpdateChecker: manual check skipped; updater cannot check for updates")
             if card != nil {
                 focusCard()
             } else {
@@ -349,20 +346,30 @@ final class UpdateChecker: NSObject, ObservableObject {
                 currentVersion: currentVersion,
                 latestVersion: latestVersion,
                 title: "Couldn't check for updates",
-                message: checkErrorMessage(for: error)
+                message: Self.errorMessage(for: error)
             )
         )
     }
 
-    private func checkErrorMessage(for error: Error?) -> String {
+    nonisolated static func errorMessage(for error: Error?) -> String {
+        let feedUnavailable = "Update information isn't available yet."
         if let urlError = urlError(in: error),
            urlError.code == NSURLErrorBadServerResponse || urlError.code == NSURLErrorFileDoesNotExist {
-            return "The update feed isn't available yet. Try again after the next release is published."
+            return feedUnavailable
         }
-        return "Check your internet connection and try again."
+        let descriptions = errorDescriptions(in: error)
+        if descriptions.contains(where: {
+            $0.contains("(404)") || $0.localizedCaseInsensitiveContains("not found")
+        }) {
+            return feedUnavailable
+        }
+        if urlError(in: error) != nil {
+            return "Check your internet connection and try again."
+        }
+        return "Couldn't check for updates. Try again later."
     }
 
-    private func urlError(in error: Error?) -> NSError? {
+    nonisolated private static func urlError(in error: Error?) -> NSError? {
         var current = error as NSError?
         for _ in 0..<6 {
             guard let next = current else { return nil }
@@ -372,6 +379,50 @@ final class UpdateChecker: NSObject, ObservableObject {
             current = next.userInfo[NSUnderlyingErrorKey] as? NSError
         }
         return nil
+    }
+
+    nonisolated private static func errorDescriptions(in error: Error?) -> [String] {
+        var descriptions: [String] = []
+        var current = error as NSError?
+        for _ in 0..<6 {
+            guard let next = current else { break }
+            descriptions.append(next.localizedDescription)
+            if let reason = next.userInfo[NSLocalizedFailureReasonErrorKey] as? String {
+                descriptions.append(reason)
+            }
+            current = next.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return descriptions
+    }
+
+    nonisolated static func errorChainDescription(for error: Error) -> String {
+        var parts: [String] = []
+        var current: NSError? = error as NSError
+        for _ in 0..<6 {
+            guard let next = current else { break }
+            var part = "\(next.domain) \(next.code): \(next.localizedDescription)"
+            if let reason = next.userInfo[NSLocalizedFailureReasonErrorKey] as? String,
+               !reason.isEmpty {
+                part += " (\(reason))"
+            }
+            parts.append(part)
+            current = next.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return parts.joined(separator: " -> ")
+    }
+
+    private func logError(_ message: String, error: Error? = nil) {
+        if let error {
+            os_log(
+                "%{public}@: %{public}@",
+                log: Self.log,
+                type: .error,
+                message,
+                Self.errorChainDescription(for: error)
+            )
+        } else {
+            os_log("%{public}@", log: Self.log, type: .error, message)
+        }
     }
 
     private func showInstallError() {
@@ -552,24 +603,14 @@ extension UpdateChecker: SPUUserDriver {
             }
         } ?? false
         guard manualCheckActive || card != nil else {
-            os_log(
-                "UpdateChecker: quiet update check failed: %{public}@",
-                log: Self.log,
-                type: .error,
-                error.localizedDescription
-            )
+            logError("UpdateChecker: quiet update check failed", error: error)
             acknowledgement()
             return
         }
         manualCheckActive = false
         isChecking = false
         pendingAcknowledgement = acknowledgement
-        os_log(
-            "UpdateChecker: updater error: %{public}@",
-            log: Self.log,
-            type: .error,
-            error.localizedDescription
-        )
+        logError("UpdateChecker: updater error", error: error)
         if installing {
             showInstallError()
         } else {
@@ -741,12 +782,7 @@ extension UpdateChecker: SPUUpdaterDelegate {
             }
         }
         if let error {
-            os_log(
-                "UpdateChecker: update cycle finished with error: %{public}@",
-                log: Self.log,
-                type: .error,
-                error.localizedDescription
-            )
+            logError("UpdateChecker: update cycle finished with error", error: error)
         }
     }
 }

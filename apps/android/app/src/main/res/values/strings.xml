@@ -184,7 +184,7 @@
     <string name="settings_appearance_light">Light</string>
     <string name="settings_about_title">About</string>
     <string name="settings_about_version">Version %1$s (%2$d)</string>
-    <string name="settings_about_note">LAN only. No accounts, no cloud, no internet relay.</string>
+    <string name="settings_about_note">LAN only. No accounts or cloud. Update checks use GitHub.</string>
 
     <!-- Settings: paired devices -->
     <string name="settings_paired_devices_title">Paired devices</string>

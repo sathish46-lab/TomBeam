@@ -62,6 +62,7 @@ targets:
         SUFeedURL: https://github.com/sathish46-lab/TomBeam/releases/latest/download/appcast.xml
         SUPublicEDKey: lp8qetyFZ9zQti4KH3Z4fPN3DdzmnksTSxqmaYaKK1g=
         SURequireSignedFeed: true
+        SUVerifyUpdateBeforeExtraction: true
         SUEnableAutomaticChecks: false
         SUAllowsAutomaticUpdates: false
         NSLocalNetworkUsageDescription: "Mirroring uses your local network to find and connect to your Android phone. Nothing leaves your Wi-Fi network."

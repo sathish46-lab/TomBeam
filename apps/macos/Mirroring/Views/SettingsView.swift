@@ -134,7 +134,7 @@ struct SettingsView: View {
 
             Section("About") {
                 LabeledContent("Version", value: "\(appVersion) (\(appBuild))")
-                Text("LAN only. No accounts, no cloud, no internet relay.")
+                Text("LAN only. No accounts or cloud. Update checks use GitHub.")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
             }

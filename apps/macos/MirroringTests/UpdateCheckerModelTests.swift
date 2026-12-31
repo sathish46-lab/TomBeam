@@ -131,4 +131,66 @@ final class UpdateCheckerModelTests: XCTestCase {
         XCTAssertFalse(UpdateCardModel(phase: .checking, currentVersion: "0.3.1").isProgressPhase)
         XCTAssertFalse(UpdateCardModel(phase: .installing, currentVersion: "0.3.1").isProgressPhase)
     }
+
+    func testFeedNotFoundErrorShowsFeedUnavailableMessage() {
+        let sparkleError = NSError(
+            domain: "SUSparkleErrorDomain",
+            code: 2001,
+            userInfo: [
+                NSLocalizedDescriptionKey: "A network error occurred while downloading https://example.com/appcast.xml. Not Found (404)",
+            ]
+        )
+        XCTAssertEqual(
+            UpdateChecker.errorMessage(for: sparkleError),
+            "Update information isn't available yet."
+        )
+
+        let underlying = NSError(
+            domain: "SUSparkleErrorDomain",
+            code: 2001,
+            userInfo: [
+                NSLocalizedDescriptionKey: "A network error occurred while downloading the update feed.",
+                NSUnderlyingErrorKey: NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse),
+            ]
+        )
+        XCTAssertEqual(
+            UpdateChecker.errorMessage(for: underlying),
+            "Update information isn't available yet."
+        )
+    }
+
+    func testConnectionErrorKeepsInternetMessage() {
+        let offline = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        XCTAssertEqual(
+            UpdateChecker.errorMessage(for: offline),
+            "Check your internet connection and try again."
+        )
+    }
+
+    func testNonNetworkErrorDoesNotShowInternetMessage() {
+        let parseError = NSError(
+            domain: "SUSparkleErrorDomain",
+            code: 1000,
+            userInfo: [NSLocalizedDescriptionKey: "An error occurred while parsing the update feed."]
+        )
+        XCTAssertEqual(
+            UpdateChecker.errorMessage(for: parseError),
+            "Couldn't check for updates. Try again later."
+        )
+    }
+
+    func testErrorChainDescriptionIncludesUnderlyingError() {
+        let underlying = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        let error = NSError(
+            domain: "SUSparkleErrorDomain",
+            code: 2001,
+            userInfo: [
+                NSLocalizedDescriptionKey: "A network error occurred.",
+                NSUnderlyingErrorKey: underlying,
+            ]
+        )
+        let description = UpdateChecker.errorChainDescription(for: error)
+        XCTAssertTrue(description.contains("SUSparkleErrorDomain 2001"))
+        XCTAssertTrue(description.contains("NSURLErrorDomain \(NSURLErrorNotConnectedToInternet)"))
+    }
 }
