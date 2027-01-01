@@ -69,6 +69,7 @@ fun SettingsScreen(
     onClipboardSendEnabledChange: (Boolean) -> Unit = {},
     clipboardReceiveEnabled: Boolean = false,
     onClipboardReceiveEnabledChange: (Boolean) -> Unit = {},
+    onSendClipboardNow: (() -> Unit)? = null,
     onOpenPrivacyPolicy: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -171,6 +172,16 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary,
                             )
+                        }
+                    }
+                    if (onSendClipboardNow != null) {
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = { onSendClipboardNow() },
+                            enabled = clipboardSendEnabled,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(text = stringResource(R.string.settings_clipboard_send_now))
                         }
                     }
                 }

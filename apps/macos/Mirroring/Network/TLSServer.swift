@@ -427,12 +427,14 @@ final class TLSServer {
     }
 
     /// Send a JSON text message only to the authenticated paired client.
-    func send(text: String, to fingerprint: String) {
-        guard let data = text.data(using: .utf8) else { return }
+    /// Returns how many matching connections the message was queued to.
+    @discardableResult
+    func send(text: String, to fingerprint: String) -> Int {
+        guard let data = text.data(using: .utf8) else { return 0 }
         let target = fingerprint.lowercased()
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "session_reply", metadata: [meta])
-        queue.async {
+        return queue.sync {
             let matching = self.connections.values.filter { $0.1 == target }
             os_log("TLSServer: send len=%{public}d to=%{public}@ matches=%{public}d",
                    log: Self.log, type: .info, data.count, String(target.prefix(8)), matching.count)
@@ -448,6 +450,7 @@ final class TLSServer {
                                     }
                                 })
             }
+            return matching.count
         }
     }
 }

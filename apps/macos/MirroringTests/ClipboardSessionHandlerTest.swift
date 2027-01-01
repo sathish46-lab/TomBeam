@@ -112,6 +112,30 @@ final class ClipboardSessionHandlerTest: XCTestCase {
         XCTAssertNil(handler.clipboardActivity, "activity should end when both disabled")
     }
 
+    // MARK: - Clipboard status
+
+    func testClipboardStatusStartsOffWhenBothDisabled() {
+        let handler = MirroringSessionHandler()
+        XCTAssertEqual(handler.clipboardStatus, .off)
+    }
+
+    func testClipboardReceiveOnlyStatusBecomesReady() {
+        let handler = MirroringSessionHandler()
+        handler.setClipboardReceiveEnabled(true)
+        XCTAssertEqual(handler.clipboardStatus, .ready)
+
+        handler.setClipboardReceiveEnabled(false)
+        XCTAssertEqual(handler.clipboardStatus, .off)
+    }
+
+    @available(macOS 15.4, *)
+    func testPasteboardAccessStatusMapping() {
+        XCTAssertEqual(pasteboardAccessStatus(for: .alwaysAllow), .allowed)
+        XCTAssertEqual(pasteboardAccessStatus(for: .default), .ask)
+        XCTAssertEqual(pasteboardAccessStatus(for: .ask), .ask)
+        XCTAssertEqual(pasteboardAccessStatus(for: .alwaysDeny), .denied)
+    }
+
     // MARK: - Pasteboard snapshot pure functions
 
     func testMakePasteboardSnapshotTextOnly() {

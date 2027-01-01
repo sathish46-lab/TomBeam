@@ -74,8 +74,8 @@ guard_versions_match_tag() {
   if [ -f "$apk" ] && [ -n "${ANDROID_HOME:-}" ]; then
     local aapt="${ANDROID_HOME}/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/aapt"
     [ -x "$aapt" ] || die "aapt not found at $aapt"
-    apk_ver="$("$aapt" dump badging "$apk" 2>/dev/null | grep -oE 'versionName="[0-9.]+"' | head -1 | grep -oE '[0-9.]+')"
-    apk_code="$("$aapt" dump badging "$apk" 2>/dev/null | grep -oE 'versionCode=[0-9]+' | head -1 | grep -oE '[0-9]+')"
+    apk_ver="$("$aapt" dump badging "$apk" 2>/dev/null | grep -oE "versionName=['\"][0-9.]+['\"]" | head -1 | grep -oE '[0-9.]+')"
+    apk_code="$("$aapt" dump badging "$apk" 2>/dev/null | grep -oE "versionCode=['\"][0-9]+['\"]" | head -1 | grep -oE '[0-9]+')"
     [ -n "$apk_ver" ] || die "Could not read versionName from $apk"
     [ -n "$apk_code" ] || die "Could not read versionCode from $apk"
   fi

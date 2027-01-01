@@ -130,6 +130,12 @@ final class TLSServerLoopbackTest: XCTestCase {
         // No assertion on the connection state — the callback may not fire on TLS failure.
     }
 
+    func testSendReturnsZeroWithoutMatchingConnection() {
+        let server = TLSServer()
+        let fingerprint = String(repeating: "a", count: 64)
+        XCTAssertEqual(server.send(text: "{}", to: fingerprint), 0)
+    }
+
     func testPairingAllowsConnection() {
         // When pairing is active, the verify block accepts any client cert.
         // This is tested indirectly: the verify block returns `pairingActive || paired.contains(fp)`.

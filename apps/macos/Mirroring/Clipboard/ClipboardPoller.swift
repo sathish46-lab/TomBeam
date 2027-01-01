@@ -108,6 +108,37 @@ struct PasteboardContent {
     var tiffData: Data?
 }
 
+/// Pasteboard read permission state for this app.
+enum PasteboardAccessStatus: Equatable {
+    case allowed
+    case ask
+    case denied
+    case unknown
+}
+
+@available(macOS 15.4, *)
+func pasteboardAccessStatus(for behavior: NSPasteboard.AccessBehavior) -> PasteboardAccessStatus {
+    switch behavior {
+    case .alwaysAllow:
+        return .allowed
+    case .default, .ask:
+        return .ask
+    case .alwaysDeny:
+        return .denied
+    @unknown default:
+        return .unknown
+    }
+}
+
+/// On macOS 15.4+ the General pasteboard reports whether the user allows,
+/// asks about, or denies programmatic reads. Older systems always allow.
+func currentPasteboardAccessStatus() -> PasteboardAccessStatus {
+    if #available(macOS 15.4, *) {
+        return pasteboardAccessStatus(for: NSPasteboard.general.accessBehavior)
+    }
+    return .allowed
+}
+
 /// Current pasteboard privacy markers, from nspasteboard.org.
 func isPrivatePasteboard(types: [NSPasteboard.PasteboardType]) -> Bool {
     let markers: Set<String> = [

@@ -1,11 +1,16 @@
 package com.mirroring.android
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -45,8 +51,11 @@ import com.mirroring.android.domain.PairingTargetResolver
 import com.mirroring.android.domain.PairingViewModel
 import com.mirroring.android.network.NetworkMonitor
 import com.mirroring.android.screen.ShareService
+import com.mirroring.android.screen.session.ClipboardSender
+import com.mirroring.android.screen.session.ClipboardSyncService
 import com.mirroring.android.screen.session.ShareSession
 import com.mirroring.android.screen.session.ShareSessionStatus
+import com.mirroring.android.screen.session.messageRes
 import com.mirroring.android.ui.components.UpdateCardDialog
 import com.mirroring.android.ui.screens.HomeScreen
 import com.mirroring.android.ui.screens.MirroringScreen
@@ -74,8 +83,23 @@ fun MirroringApp() {
     }
     val prefs: SharedPreferences = context.getSharedPreferences("com.mirroring.android.prefs", Context.MODE_PRIVATE)
     var appearance by remember { mutableStateOf(AppearanceStore.read(context)) }
-    var clipboardSendEnabled by remember { mutableStateOf(prefs.getBoolean("clipboard_send_enabled", false)) }
-    var clipboardReceiveEnabled by remember { mutableStateOf(prefs.getBoolean("clipboard_receive_enabled", false)) }
+    var clipboardSendEnabled by remember { mutableStateOf(prefs.getBoolean(ClipboardSender.KEY_SEND_ENABLED, false)) }
+    var clipboardReceiveEnabled by remember { mutableStateOf(prefs.getBoolean(ClipboardSender.KEY_RECEIVE_ENABLED, false)) }
+    val clipboardNotificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { shared, key ->
+            when (key) {
+                ClipboardSender.KEY_SEND_ENABLED ->
+                    clipboardSendEnabled = shared.getBoolean(key, false)
+                ClipboardSender.KEY_RECEIVE_ENABLED ->
+                    clipboardReceiveEnabled = shared.getBoolean(key, false)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     val systemDark = isSystemInDarkTheme()
     val darkTheme = when (appearance) {
         Appearance.System -> systemDark
@@ -106,6 +130,14 @@ fun MirroringApp() {
         val transportMode by TransportModeStore.mode.collectAsState()
         var observedTransportMode by remember { mutableStateOf(TransportModeStore.mode.value) }
         val scope = rememberCoroutineScope()
+        val requestClipboardNotificationPermission: () -> Unit = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                clipboardNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
         var pairedDevicesMap by remember { mutableStateOf(emptyMap<String, PairedDevice>()) }
         var sharingDeviceId by remember { mutableStateOf<String?>(null) }
         var autoStartSharing by remember { mutableStateOf(false) }
@@ -254,6 +286,7 @@ fun MirroringApp() {
                                 ).show()
                                 return@launch
                             }
+                            ClipboardSender.setCurrentMac(context, device.id)
                             sharingDeviceId = device.id
                             autoStartSharing = true
                             navController.navigate("mirroring/${MirroringMode.Sharing.name}") {
@@ -404,7 +437,18 @@ fun MirroringApp() {
                     clipboardSendEnabled = clipboardSendEnabled,
                     onClipboardSendEnabledChange = { enabled ->
                         clipboardSendEnabled = enabled
-                        prefs.edit().putBoolean("clipboard_send_enabled", enabled).apply()
+                        prefs.edit().putBoolean(ClipboardSender.KEY_SEND_ENABLED, enabled).apply()
+                        if (enabled) requestClipboardNotificationPermission()
+                        ClipboardSyncService.onPreferencesChanged(context)
+                    },
+                    onSendClipboardNow = {
+                        ClipboardSender.get(context).sendCurrentClip { outcome ->
+                            Toast.makeText(
+                                context.applicationContext,
+                                outcome.messageRes(),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     },
                     onOpenPrivacyPolicy = {
                         try {
@@ -421,7 +465,9 @@ fun MirroringApp() {
                     clipboardReceiveEnabled = clipboardReceiveEnabled,
                     onClipboardReceiveEnabledChange = { enabled ->
                         clipboardReceiveEnabled = enabled
-                        prefs.edit().putBoolean("clipboard_receive_enabled", enabled).apply()
+                        prefs.edit().putBoolean(ClipboardSender.KEY_RECEIVE_ENABLED, enabled).apply()
+                        if (enabled) requestClipboardNotificationPermission()
+                        ClipboardSyncService.onPreferencesChanged(context)
                     },
                 )
             }

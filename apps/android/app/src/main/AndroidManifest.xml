@@ -10,6 +10,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -33,10 +34,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Share-sheet "Send to Mac" target: transparent activity that reads the clip and sends it. -->
+        <!-- Share-sheet / text-selection "Send to Mac" target: transparent activity that reads the clip and sends it. -->
         <activity
             android:name=".screen.session.ClipboardSendActivity"
             android:exported="true"
+            android:label="@string/clipboard_action_send_to_mac"
             android:theme="@android:style/Theme.Translucent"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
             <intent-filter>
@@ -46,10 +48,21 @@
                 <data android:mimeType="text/html" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
         <service
             android:name=".screen.ShareService"
             android:foregroundServiceType="mediaProjection"
+            android:exported="false"
+            android:enabled="true" />
+        <!-- Keeps the clipboard sync connection alive while either clipboard switch is on. -->
+        <service
+            android:name=".screen.session.ClipboardSyncService"
+            android:foregroundServiceType="connectedDevice"
             android:exported="false"
             android:enabled="true" />
         <!-- Quick Settings tile for one-tap clipboard send. -->

@@ -26,8 +26,11 @@ final class AppServices: ObservableObject {
         identity: SecIdentity? = nil,
         macDeviceId: String? = nil
     ) {
+        let serverEnabled = enableServer && !TestEnvironment.isRunningTests
+        let usbDiscoveryEnabled = enableUSBDiscovery && !TestEnvironment.isRunningTests
+        let presenceEnabled = enablePresenceDiscovery && !TestEnvironment.isRunningTests
         let pairing: PairingViewModel
-        if enableServer {
+        if serverEnabled {
             pairing = PairingViewModel(
                 store: PairingStore(),
                 macIdentity: .current
@@ -39,8 +42,8 @@ final class AppServices: ObservableObject {
             )
         }
         let handler = MirroringSessionHandler()
-        let usb = USBDeviceManager(discoveryEnabled: enableUSBDiscovery)
-        let presence = PhonePresenceDiscovery(enabled: enablePresenceDiscovery)
+        let usb = USBDeviceManager(discoveryEnabled: usbDiscoveryEnabled)
+        let presence = PhonePresenceDiscovery(enabled: presenceEnabled)
 
         self.pairingViewModel = pairing
         self.sessionHandler = handler
@@ -71,7 +74,7 @@ final class AppServices: ObservableObject {
             }
         }
         handler.onSendClipboard = { [weak self] text, fingerprint in
-            self?.tlsServer?.send(text: text, to: fingerprint)
+            self?.tlsServer?.send(text: text, to: fingerprint) ?? 0
         }
         handler.clipboardTargetResolver = { [weak pairing] in
             pairing?.primaryPairedFingerprint
@@ -79,7 +82,7 @@ final class AppServices: ObservableObject {
 
         pairing.setSessionHandler(handler)
 
-        guard enableServer else { return }
+        guard serverEnabled else { return }
         guard let identity = identity ?? CertificateStore.secIdentity else {
             os_log("AppServices: secIdentity is nil — cannot start signaling server",
                    log: Self.log, type: .error)

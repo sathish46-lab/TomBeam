@@ -95,8 +95,14 @@ class PairingStore {
     private let lock = NSLock()
     private let persistence: PairingDevicePersistence
 
-    init(persistence: PairingDevicePersistence = FilePairingPersistence()) {
-        self.persistence = persistence
+    init(persistence: PairingDevicePersistence? = nil) {
+        if let persistence {
+            self.persistence = persistence
+        } else if TestEnvironment.isRunningTests {
+            self.persistence = InMemoryPairingPersistence()
+        } else {
+            self.persistence = FilePairingPersistence()
+        }
         loadPairedDevices()
     }
 

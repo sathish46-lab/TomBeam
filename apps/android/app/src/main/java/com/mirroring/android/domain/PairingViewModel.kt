@@ -9,6 +9,8 @@ import com.mirroring.android.network.PairResult
 import com.mirroring.android.network.PinnedTlsClient
 import com.mirroring.android.network.ProtocolParser
 import com.mirroring.android.network.QrPayload
+import com.mirroring.android.screen.session.ClipboardSender
+import com.mirroring.android.screen.session.ClipboardSyncService
 import com.mirroring.android.ui.state.PairErrorKind
 import com.mirroring.android.ui.state.PairUiState
 import kotlinx.coroutines.Dispatchers
@@ -152,6 +154,8 @@ class PairingViewModel private constructor(private val context: Context) : ViewM
                         host = host,
                         port = port,
                     )
+                    ClipboardSender.setCurrentMac(context, expectedMacId)
+                    ClipboardSyncService.ensureRunningIfEnabled(context)
                     _pairedDevices.value = store.pairedDevicesSnapshot
                     PairUiState.Connected(macName, checkCode)
                 } else {

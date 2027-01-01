@@ -103,6 +103,9 @@ class ShareSession private constructor(
 
         fun isSharing(): Boolean = instance != null
 
+        /// Mac device id of the active sharing session, if any.
+        fun activeMacDeviceId(): String? = instance?.macDeviceId
+
         /// Trigger an immediate reconnect on the active session instance.
         fun attemptReconnect() {
             instance?.attemptReconnect()

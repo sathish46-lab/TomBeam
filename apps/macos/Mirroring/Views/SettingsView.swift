@@ -20,6 +20,37 @@ struct SettingsView: View {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
     }
 
+    private var clipboardStatusText: String {
+        switch sessionHandler.clipboardStatus {
+        case .off: return "Off"
+        case .ready: return "On"
+        case .notConnected: return "Not connected"
+        case .permissionDenied: return "Clipboard access blocked"
+        case .permissionAsk: return "Clipboard access needs approval"
+        }
+    }
+
+    private var clipboardStatusColor: Color {
+        switch sessionHandler.clipboardStatus {
+        case .ready: return palette.successText
+        case .permissionDenied: return palette.errorText
+        case .off, .notConnected, .permissionAsk: return palette.textSecondary
+        }
+    }
+
+    private var clipboardGuidance: String? {
+        switch sessionHandler.clipboardStatus {
+        case .notConnected:
+            return "Open Mirroring on your phone to reconnect."
+        case .permissionDenied:
+            return "macOS is blocking clipboard reads for Mirroring. In System Settings, open Privacy & Security → Pasteboard and allow Mirroring."
+        case .permissionAsk:
+            return "macOS will ask before Mirroring can read the clipboard. Choose Always Allow so clipboard sync can keep working."
+        case .off, .ready:
+            return nil
+        }
+    }
+
     var body: some View {
         Form {
             Section("Appearance") {
@@ -60,7 +91,16 @@ struct SettingsView: View {
                     .onChange(of: clipboardReceiveEnabled) { _, newValue in
                         sessionHandler.setClipboardReceiveEnabled(newValue)
                     }
-                Text("Both switches start off. Only turn on the direction you need. Sensitive and concealed content is skipped. Requires both apps to be open and paired.")
+                LabeledContent("Status") {
+                    Text(clipboardStatusText)
+                        .foregroundStyle(clipboardStatusColor)
+                }
+                if let guidance = clipboardGuidance {
+                    Text(guidance)
+                        .font(.mirroringCaption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                Text("Both switches start off. Only turn on the direction you need. Sensitive and concealed content is skipped. Keep the Mirroring app open on both devices.")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
             }
@@ -148,6 +188,7 @@ struct SettingsView: View {
         .background(palette.background)
         .onAppear {
             screenRecordingAllowed = CGPreflightScreenCaptureAccess()
+            sessionHandler.refreshClipboardStatus()
         }
     }
 }

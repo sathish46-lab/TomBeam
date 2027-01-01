@@ -50,8 +50,12 @@ enum CertificateStore {
 
     /// Holds the persistent private key and the matching certificate DER.
     private static let material: (key: SecKey, der: Data)? = {
-        do { return try loadOrCreateIdentity(names: .production) }
-        catch {
+        do {
+            if TestEnvironment.isRunningTests {
+                return try createEphemeralIdentity()
+            }
+            return try loadOrCreateIdentity(names: .production)
+        } catch {
             _loadError = String(describing: error)
             os_log("CertificateStore: identity unavailable: %{public}@",
                    log: log, type: .error, String(describing: error))
@@ -78,7 +82,10 @@ enum CertificateStore {
     // MARK: - Identity load / create
 
     static func loadOrCreateIdentity(names: Names) throws -> (key: SecKey, der: Data) {
-        try resolveIdentity(
+        if isProtectedInTests(names) {
+            return try createEphemeralIdentity()
+        }
+        return try resolveIdentity(
             loadKey: { try loadKey(tag: names.keyTag) },
             loadCert: { try loadCert(service: names.service, account: names.certAccount) },
             create: { try createFreshIdentity(names: names) }
@@ -129,6 +136,25 @@ enum CertificateStore {
             throw CertificateStoreError.itemNotFound
         }
         throw CertificateStoreError.keychainError(status)
+    }
+
+    private static func createEphemeralIdentity() throws -> (key: SecKey, der: Data) {
+        let createAttrs: [CFString: Any] = [
+            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits: 256,
+            kSecPrivateKeyAttrs: [
+                kSecAttrIsPermanent: false,
+                kSecAttrIsExtractable: true,
+            ],
+        ] as [CFString: Any]
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(createAttrs as CFDictionary, &error) else {
+            let cfError = error?.takeRetainedValue()
+            throw CertificateStoreError.keyCreationFailed(
+                cfError as Error? ?? NSError(domain: NSOSStatusErrorDomain, code: -1)
+            )
+        }
+        return (key, try createCert(for: key))
     }
 
     /// Creates a new persistent private key in the Keychain.
@@ -248,13 +274,22 @@ enum CertificateStore {
     /// Removes both the private key and certificate from the Keychain.
     /// The app must be restarted to generate a new identity.
     static func resetIdentity() {
+        guard !TestEnvironment.isRunningTests else { return }
         deletePersistentIdentity(names: .production)
         _loadError = nil
         os_log("CertificateStore: identity reset — restart the app to generate a new one", log: log, type: .info)
     }
 
     static func deleteIdentity(names: Names) {
+        guard !isProtectedInTests(names) else { return }
         deletePersistentIdentity(names: names)
+    }
+
+    private static func isProtectedInTests(_ names: Names) -> Bool {
+        TestEnvironment.isRunningTests
+            && names.service == Names.production.service
+            && names.keyTag == Names.production.keyTag
+            && names.certAccount == Names.production.certAccount
     }
 
     /// Removes both the private key and certificate from the Keychain.

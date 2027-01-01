@@ -146,7 +146,7 @@
     <string name="mirroring_sharing_body">Your screen is visible on this Mac. A notification with Stop stays visible while you share.</string>
     <string name="mirroring_sharing_ready_title">Share your screen with %1$s</string>
     <string name="mirroring_sharing_ready_body">Tap Start sharing, then approve the system screen-capture prompt to show your screen on this Mac.</string>
-    <string name="mirroring_privacy_note">Screen and audio from supported apps are shared. Touch, clipboard and files stay on your phone.</string>
+    <string name="mirroring_privacy_note">Screen and audio from supported apps are shared. Touch and files stay on your phone. Clipboard sync is off unless you turn it on in Settings.</string>
     <string name="mirroring_stop_sharing">Stop sharing</string>
     <string name="mirroring_start_sharing">Start sharing</string>
     <string name="mirroring_reconnect">Reconnect</string>
@@ -206,7 +206,21 @@
     <!-- Settings: clipboard -->
     <string name="settings_clipboard_title">Clipboard sync</string>
     <string name="settings_clipboard_label">Send clipboard to Mac</string>
-    <string name="settings_clipboard_note">When on, copying on this phone sends text and images to the paired Mac. Sensitive content is skipped.</string>
+    <string name="settings_clipboard_note">When on, Mirroring keeps a connection to the paired Mac. Android blocks background clipboard reads, so use Send clipboard now, the share sheet, or select text and choose Send to Mac. Sensitive content is skipped.</string>
     <string name="settings_clipboard_receive_label">Receive clipboard from Mac</string>
-    <string name="settings_clipboard_receive_note">When on, copying on the Mac can update this phone\'s clipboard. Sensitive content is skipped.</string>
+    <string name="settings_clipboard_receive_note">When on, copying on the Mac can update this phone\'s clipboard. Sensitive content is skipped. Keep the Mac app open and paired.</string>
+    <string name="settings_clipboard_send_now">Send clipboard now</string>
+    <string name="clipboard_action_send_to_mac">Send to Mac</string>
+    <string name="clipboard_toast_sent">Clipboard sent to Mac</string>
+    <string name="clipboard_toast_not_connected">Not connected to the Mac. Open Mirroring to reconnect.</string>
+    <string name="clipboard_toast_nothing">Nothing to send</string>
+    <string name="clipboard_toast_disabled">Clipboard sending is off</string>
+    <string name="clipboard_toast_sensitive_skipped">Sensitive content was skipped</string>
+    <string name="clipboard_toast_unsupported">This clipboard item is too large or not supported</string>
+
+    <!-- Clipboard sync foreground service notification -->
+    <string name="channel_name_clipboard">Clipboard sync</string>
+    <string name="channel_description_clipboard">Keeps clipboard sync running while a clipboard switch is on.</string>
+    <string name="notification_clipboard_title">Clipboard sync is on</string>
+    <string name="notification_clipboard_text">Tap to open Mirroring</string>
 </resources>

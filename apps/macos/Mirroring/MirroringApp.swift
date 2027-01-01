@@ -23,7 +23,8 @@ final class MirroringSessionHandler {
     var onStats: ((Int, Double, Int, Int) -> Void)? // fps, bitrateMbps, rttMs, framesPerSecond
     var onConnectionLost: (() -> Void)?
     /// Send a raw clipboard signaling JSON text to the paired peer over the control channel.
-    var onSendClipboard: ((String, String) -> Void)?
+    /// Returns how many matching connections accepted it (0 means not connected).
+    var onSendClipboard: ((String, String) -> Int)?
     /// Resolves a paired phone fingerprint before any session or clipboard message has arrived.
     var clipboardTargetResolver: (() -> String?)?
 
@@ -106,6 +107,17 @@ final class MirroringSessionHandler {
     @ObservationIgnored var clipboardSendEnabled: Bool = false
     @ObservationIgnored var clipboardReceiveEnabled: Bool = false
 
+    /// User-visible clipboard sync status for Settings.
+    var clipboardStatus: ClipboardStatus = .off
+
+    enum ClipboardStatus: Equatable {
+        case off
+        case ready
+        case notConnected
+        case permissionDenied
+        case permissionAsk
+    }
+
     /// Rate limit: minimum interval between clipboard sends (ms).
     private let clipboardSendIntervalMs: Int64 = 500
     @ObservationIgnored private var lastClipboardSendMs: Int64 = 0
@@ -136,6 +148,8 @@ final class MirroringSessionHandler {
         let defaults = UserDefaults.standard
         clipboardSendEnabled = defaults.bool(forKey: Self.clipboardSendEnabledKey)
         clipboardReceiveEnabled = defaults.bool(forKey: Self.clipboardReceiveEnabledKey)
+        refreshClipboardStatus()
+        guard !TestEnvironment.isRunningTests else { return }
         startStaleFrameMonitor()
         startPathMonitor()
         startTestStateTimer()
@@ -355,6 +369,9 @@ final class MirroringSessionHandler {
             return
         }
         pairedPeerFingerprint = peerFingerprint
+        if clipboardStatus == .notConnected {
+            refreshClipboardStatus()
+        }
         // Echo suppression: ignore if we recently applied this clip.
         guard !seenClipIds.contains(sync.clipId) else { return }
         let primaryHash = sync.formats.first?.sha256
@@ -463,9 +480,11 @@ final class MirroringSessionHandler {
         }
         guard allComplete else { return }
 
-        // Write canonical types to the pasteboard.
+        // Write canonical types to the pasteboard. Current-host-only keeps a
+        // remote clipboard write from being synced to the user's other Apple
+        // devices by Universal Clipboard.
         let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
         for (i, fmt) in transfer.formats.enumerated() {
             guard let data = finalData[i] else { continue }
             switch fmt.mime {
@@ -578,7 +597,18 @@ final class MirroringSessionHandler {
     /// Applies echo suppression and rate limiting before sending.
     private func onLocalClipboardChange() {
         guard clipboardSendEnabled else { return }
-        guard let peerFingerprint = pairedPeerFingerprint ?? clipboardTargetResolver?() else { return }
+        if currentPasteboardAccessStatus() == .denied {
+            clipboardStatus = .permissionDenied
+            os_log("MirroringSessionHandler: clipboard not sent: pasteboard access denied",
+                   log: Self.log, type: .info)
+            return
+        }
+        guard let peerFingerprint = pairedPeerFingerprint ?? clipboardTargetResolver?() else {
+            clipboardStatus = .notConnected
+            os_log("MirroringSessionHandler: clipboard not sent: no paired target",
+                   log: Self.log, type: .info)
+            return
+        }
 
         // Rate limit.
         let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -600,34 +630,66 @@ final class MirroringSessionHandler {
             snapshot: snapshot
         )
 
-        // Send header first.
+        // Send header first, then chunks. Only record the clip as sent when
+        // the signaling server actually matched a connected phone.
         guard let headerText = SignalingEncoder.encode(sync) else { return }
-        onSendClipboard?(headerText, peerFingerprint)
-
-        // Send chunks.
-        for chunk in chunks {
-            guard let chunkText = SignalingEncoder.encode(chunk) else { continue }
-            onSendClipboard?(chunkText, peerFingerprint)
+        let headerMatches = onSendClipboard?(headerText, peerFingerprint) ?? 0
+        var sentChunks = 0
+        if headerMatches > 0 {
+            for chunk in chunks {
+                guard let chunkText = SignalingEncoder.encode(chunk) else { continue }
+                let matches = onSendClipboard?(chunkText, peerFingerprint) ?? 0
+                if matches > 0 { sentChunks += 1 }
+            }
+        }
+        guard headerMatches > 0, sentChunks == chunks.count else {
+            clipboardStatus = .notConnected
+            os_log("MirroringSessionHandler: clipboard not sent clip_id=%{public}@: not connected",
+                   log: Self.log, type: .info, String(clipId.prefix(8)))
+            return
         }
 
         // Record sent clip for echo suppression.
         seenClipIds.insert(clipId)
         lastClipboardSendMs = now
         lastRemoteClipHash = primaryHash
+        refreshClipboardStatus()
         os_log("MirroringSessionHandler: clipboard sent clip_id=%{public}@ origin=%{public}@ formats=%{public}d chunks=%{public}d",
                log: Self.log, type: .info, String(clipId.prefix(8)), origin,
                sync.formats.count, chunks.count)
     }
 
+    /// Recomputes the Settings status from the toggles and pasteboard access.
+    func refreshClipboardStatus() {
+        guard clipboardSendEnabled || clipboardReceiveEnabled else {
+            clipboardStatus = .off
+            return
+        }
+        if clipboardSendEnabled {
+            switch currentPasteboardAccessStatus() {
+            case .denied:
+                clipboardStatus = .permissionDenied
+                return
+            case .ask:
+                clipboardStatus = .permissionAsk
+                return
+            case .allowed, .unknown:
+                break
+            }
+        }
+        clipboardStatus = .ready
+    }
+
     /// Toggle Mac-to-phone clipboard sending. When enabled, requests pasteboard
-    /// access on macOS 26 if needed.
+    /// access on macOS 15.4+ if needed.
     func setClipboardSendEnabled(_ enabled: Bool) {
         clipboardSendEnabled = enabled
         clipboardPoller?.isEnabled = enabled
         updateClipboardActivity(enabled: clipboardSendEnabled || clipboardReceiveEnabled)
-        if enabled {
+        if enabled && !TestEnvironment.isRunningTests {
             _ = readPasteboardSnapshot()
         }
+        refreshClipboardStatus()
     }
 
     /// Toggle phone-to-Mac clipboard receiving.
@@ -637,6 +699,7 @@ final class MirroringSessionHandler {
         if !enabled {
             clipboardTransfers.removeAll()
         }
+        refreshClipboardStatus()
     }
 
     private func makeReceiver(peerFingerprint: String) -> MirroringSessionReceiver {
