@@ -1,17 +1,13 @@
 # TomBeam — LAN-only screen mirroring
 
-Dear Programmer:
-
-When i wrote this code, only god and
-AI knwe how it worked.
-Now, only god Knows it!
-
-Therefore, if you are tryping to optimize
-this routhing and it faild(most surly).
-please increase this counter as a
-warning for the next persons:
-
-tota_token_wasted_hear = 2Billion
+> ⚠️ **Dear Programmer:**
+>
+> When I wrote this code, only God and AI knew how it worked. 🙏
+> Now, only God knows! 😇
+>
+> So, if you are trying to optimize this routing and it fails (most surely), please increase this counter as a warning for the next person:
+>
+> `total_tokens_wasted_here = 2Billion`
 
 Android → Mac screen mirroring. Phone screen cast to Mac window. View only. No WebRTC.
 
