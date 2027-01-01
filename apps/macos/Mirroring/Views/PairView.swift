@@ -25,7 +25,7 @@ struct PairView: View {
             StateMessageView(
                 systemImage: "qrcode",
                 title: "Pair a phone",
-                message: "Show a QR code on this Mac, then scan it with the Mirroring app on your Android phone. The code works once and expires after 60 seconds.",
+                message: "Show a QR code on this Mac, then scan it with the \(AppVariant.displayName) app on your Android phone. The code works once and expires after 60 seconds.",
                 primaryTitle: "Generate pairing code",
                 primaryAction: onGenerate,
                 footnote: "The code contains this Mac's certificate fingerprint and a one-time token."
@@ -130,7 +130,7 @@ private struct PairingCodeCard: View {
                         .font(.mirroringCaption)
                         .foregroundStyle(palette.textSecondary)
                 }
-                Text("Scan the QR code with Mirroring on your Android phone. Your phone shows the same check code.")
+                Text("Scan the QR code with \(AppVariant.displayName) on your Android phone. Your phone shows the same check code.")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
                     .multilineTextAlignment(.center)

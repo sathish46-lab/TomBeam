@@ -3,6 +3,7 @@ package com.mirroring.android.domain
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.mirroring.android.AppVariant
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -12,7 +13,7 @@ import javax.net.ssl.KeyManager
 import javax.net.ssl.KeyManagerFactory
 import javax.security.auth.x500.X500Principal
 
-private const val ALIAS = "mirroring_tls_key"
+private val ALIAS = AppVariant.keystoreAlias
 private const val STORE = "AndroidKeyStore"
 
 internal fun sha256Hex(data: ByteArray): String =

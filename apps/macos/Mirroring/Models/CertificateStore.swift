@@ -29,6 +29,12 @@ enum CertificateStore {
             keyTag: "com.mirroring.macos.identity-key",
             certAccount: "identity-cert"
         )
+
+        static let dev = Names(
+            service: "com.mirroring.macos.dev.identity",
+            keyTag: "com.mirroring.macos.dev.identity-key",
+            certAccount: "identity-cert-dev"
+        )
     }
 
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "CertificateStore")
@@ -54,7 +60,7 @@ enum CertificateStore {
             if TestEnvironment.isRunningTests {
                 return try createEphemeralIdentity()
             }
-            return try loadOrCreateIdentity(names: .production)
+            return try loadOrCreateIdentity(names: AppVariant.keychainNames)
         } catch {
             _loadError = String(describing: error)
             os_log("CertificateStore: identity unavailable: %{public}@",
@@ -275,7 +281,7 @@ enum CertificateStore {
     /// The app must be restarted to generate a new identity.
     static func resetIdentity() {
         guard !TestEnvironment.isRunningTests else { return }
-        deletePersistentIdentity(names: .production)
+        deletePersistentIdentity(names: AppVariant.keychainNames)
         _loadError = nil
         os_log("CertificateStore: identity reset — restart the app to generate a new one", log: log, type: .info)
     }
@@ -286,10 +292,12 @@ enum CertificateStore {
     }
 
     private static func isProtectedInTests(_ names: Names) -> Bool {
-        TestEnvironment.isRunningTests
-            && names.service == Names.production.service
-            && names.keyTag == Names.production.keyTag
-            && names.certAccount == Names.production.certAccount
+        guard TestEnvironment.isRunningTests else { return false }
+        return [Names.production, Names.dev].contains { protected in
+            names.service == protected.service
+                && names.keyTag == protected.keyTag
+                && names.certAccount == protected.certAccount
+        }
     }
 
     /// Removes both the private key and certificate from the Keychain.

@@ -1,6 +1,7 @@
 package com.mirroring.android.usb
 
 import android.content.Context
+import com.mirroring.android.AppVariant
 import com.mirroring.android.domain.TestControlHost
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -19,7 +20,7 @@ enum class TransportMode(val key: String) {
 }
 
 object TransportModeStore {
-    private const val PREFS = "mirroring_settings"
+    private val PREFS = AppVariant.prefsSettings
     private const val KEY = "transport_mode"
     private val _mode = MutableStateFlow(TransportMode.AUTO)
     val mode: StateFlow<TransportMode> = _mode
@@ -87,9 +88,9 @@ class UsbTunnelManager(
 
     companion object {
         /** Must match TLSServer.defaultPort on macOS. */
-        const val TLS_SERVER_PORT = 18080
+        val TLS_SERVER_PORT = AppVariant.signalingPort
         /** Must match USBDeviceManager.usbMediaPort on macOS. */
-        const val USB_MEDIA_PORT = 18081
+        val USB_MEDIA_PORT = AppVariant.usbMediaPort
 
         fun isLoopback(host: String): Boolean =
             host == "127.0.0.1" || host == "::1" || host.equals("localhost", ignoreCase = true)

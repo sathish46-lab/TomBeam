@@ -1,6 +1,7 @@
 package com.mirroring.android.domain
 
 import com.mirroring.android.network.QrPayload
+import com.mirroring.android.usb.UsbTunnelManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
@@ -36,7 +37,7 @@ class PairingTargetResolverTest {
         )
         assertNotNull(target)
         assertEquals("127.0.0.1", target!!.host)
-        assertEquals(18080, target.port)
+        assertEquals(UsbTunnelManager.TLS_SERVER_PORT, target.port)
         assertEquals(macId, target.macDeviceId)
     }
 
@@ -73,7 +74,7 @@ class PairingTargetResolverTest {
         )
         assertNotNull(target)
         assertEquals("127.0.0.1", target!!.host)
-        assertEquals(18080, target.port)
+        assertEquals(UsbTunnelManager.TLS_SERVER_PORT, target.port)
         assertEquals("", target.macDeviceId)
     }
 

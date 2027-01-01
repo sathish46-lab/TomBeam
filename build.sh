@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Builds the signed Android APK and the macOS .app + .dmg into ./dist
-# Usage: ./build.sh [all|android|mac]
+# Usage: ./build.sh [all|android|mac|dev]
+# `dev` builds the side-by-side dev variants (Mirroring Dev.app and
+# MirroringDev.apk) into ./dist-dev without touching ./dist.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 DIST="$ROOT/dist"
+DEV_DIST="$ROOT/dist-dev"
 TARGET="${1:-all}"
 die() { echo "ERROR: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing '$1'. $2"; }
@@ -108,10 +111,9 @@ guard_versions_match_tag() {
     die "Android versionCode=$apk_code does not match macOS CFBundleVersion=$app_build (both must match the release tag)."
   fi
 }
-case "$TARGET" in all|android|mac) ;; *) die "use: all, android or mac";; esac
-mkdir -p "$DIST"
+case "$TARGET" in all|android|mac|dev) ;; *) die "use: all, android, mac or dev";; esac
 
-build_android() {
+prepare_android_signing() {
   export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
   [ -d "$ANDROID_HOME" ] || die "Android SDK not found. Install Android Studio."
   if [ -z "${JAVA_HOME:-}" ]; then
@@ -129,9 +131,18 @@ build_android() {
   [ -f "$MIRROR_KEYSTORE" ] || keytool -genkeypair -keystore "$MIRROR_KEYSTORE" \
     -alias "$MIRROR_KEY_ALIAS" -keyalg RSA -keysize 3072 -validity 10000 \
     -storepass "$MIRROR_KS_PASS" -keypass "$MIRROR_KS_PASS" -dname "CN=Mirroring"
+}
 
+build_android() {
+  prepare_android_signing
   (cd "$ROOT/apps/android" && ./gradlew clean testReleaseUnitTest assembleRelease)
   cp "$ROOT/apps/android/app/build/outputs/apk/release/app-release.apk" "$DIST/Mirroring.apk"
+}
+
+build_android_dev() {
+  prepare_android_signing
+  (cd "$ROOT/apps/android" && ./gradlew clean testReleaseUnitTest testDevUnitTest assembleDev)
+  cp "$ROOT/apps/android/app/build/outputs/apk/dev/app-dev.apk" "$DEV_DIST/MirroringDev.apk"
 }
 
 prepare_mac_signing() {
@@ -270,7 +281,42 @@ EOF
   guard_appcast_matches_app
 }
 
-[ "$TARGET" = "mac" ] || build_android
-[ "$TARGET" = "android" ] || build_mac
-guard_versions_match_tag
-echo "Done. Output:"; ls -lh "$DIST"
+build_mac_dev() {
+  [ "$(uname)" = "Darwin" ] || die "Mac build needs macOS."
+  need xcodebuild "Install Xcode."
+  need xcodegen "brew install xcodegen"
+  local dd="$ROOT/.build/mac-dev"
+  (cd "$ROOT/apps/macos" && xcodegen generate)
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    xcodebuild -project "$ROOT/apps/macos/Mirroring.xcodeproj" -scheme MirroringDev \
+    -configuration Release -derivedDataPath "$dd" -destination 'platform=macOS,arch=arm64' \
+    CODE_SIGNING_ALLOWED=NO clean build
+  rm -rf "$DEV_DIST/Mirroring Dev.app"
+  cp -R "$dd/Build/Products/Release/Mirroring Dev.app" "$DEV_DIST/"
+  prepare_mac_signing
+  trap restore_mac_signing_keychains EXIT
+  local sign_args=(--sign "$MAC_SIGN_ID")
+  [ -n "$MAC_SIGN_KEYCHAIN" ] && sign_args+=(--keychain "$MAC_SIGN_KEYCHAIN")
+  codesign --force --deep "${sign_args[@]}" \
+    --entitlements "$ROOT/apps/macos/Mirroring/Mirroring.entitlements" \
+    "$DEV_DIST/Mirroring Dev.app"
+  restore_mac_signing_keychains
+  trap - EXIT
+  codesign --verify --deep --strict "$DEV_DIST/Mirroring Dev.app"
+}
+
+case "$TARGET" in
+  all|android|mac)
+    mkdir -p "$DIST"
+    [ "$TARGET" = "mac" ] || build_android
+    [ "$TARGET" = "android" ] || build_mac
+    guard_versions_match_tag
+    echo "Done. Output:"; ls -lh "$DIST"
+    ;;
+  dev)
+    mkdir -p "$DEV_DIST"
+    build_android_dev
+    build_mac_dev
+    echo "Done. Output:"; ls -lh "$DEV_DIST"
+    ;;
+esac

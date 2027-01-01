@@ -9,6 +9,7 @@ import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.mirroring.android.AppVariant
 import com.mirroring.android.R
 import com.mirroring.android.discovery.NsdDiscovery
 import com.mirroring.android.domain.CertificateStore
@@ -68,7 +69,7 @@ class ClipboardSender private constructor(context: Context) {
         const val KEY_SEND_ENABLED = "clipboard_send_enabled"
         const val KEY_RECEIVE_ENABLED = "clipboard_receive_enabled"
         const val KEY_CURRENT_MAC = "clipboard_current_mac_id"
-        private const val PREFS = "com.mirroring.android.prefs"
+        private val PREFS = AppVariant.prefsMain
 
         @Volatile private var instance: ClipboardSender? = null
 

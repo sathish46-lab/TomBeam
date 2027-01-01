@@ -1,5 +1,6 @@
 package com.mirroring.android.usb
 
+import com.mirroring.android.AppVariant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -40,7 +41,7 @@ class UsbTunnelManagerTest {
 
     @Test
     fun defaultPortMatchesMac() {
-        assertEquals(18080, UsbTunnelManager.TLS_SERVER_PORT)
+        assertEquals(if (AppVariant.isDev) 18090 else 18080, UsbTunnelManager.TLS_SERVER_PORT)
     }
 
     @Test

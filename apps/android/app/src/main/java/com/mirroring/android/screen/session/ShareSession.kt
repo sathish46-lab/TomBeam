@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.mirroring.android.AppVariant
 import com.mirroring.android.media.MediaCrypto
 import com.mirroring.android.media.MediaTransport
 import com.mirroring.android.media.TcpMediaTransport
@@ -689,7 +690,7 @@ class ShareSession private constructor(
     // MARK: - Clipboard receive
 
     private fun isClipboardReceiveEnabled(): Boolean {
-        return context.getSharedPreferences("com.mirroring.android.prefs", Context.MODE_PRIVATE)
+        return context.getSharedPreferences(AppVariant.prefsMain, Context.MODE_PRIVATE)
             .getBoolean("clipboard_receive_enabled", false)
     }
 

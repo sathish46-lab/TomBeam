@@ -2,6 +2,7 @@ package com.mirroring.android.domain
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.mirroring.android.AppVariant
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -34,7 +35,7 @@ class PairingStore(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val context: Context? = null,
 ) {
-    private val prefs: SharedPreferences? = context?.applicationContext?.getSharedPreferences("mirroring_pairing", Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences? = context?.applicationContext?.getSharedPreferences(AppVariant.prefsPairing, Context.MODE_PRIVATE)
 
     private val tokens = mutableMapOf<String, TokenEntry>()
     private var pairedDevices = mutableMapOf<String, PairedDevice>()

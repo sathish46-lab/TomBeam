@@ -153,7 +153,7 @@ object UpdateChecker {
     private const val DAY_MS = 24L * 60 * 60 * 1000
     private const val DOWNLOAD_DIR = "updates"
 
-    private const val PREFS = "update_checker"
+    private val PREFS = AppVariant.prefsUpdates
     private const val KEY_LAST_CHECK = "last_check"
     private const val KEY_LATEST_VERSION = "latest_version"
     private const val KEY_FREQUENCY = "frequency"
@@ -169,6 +169,7 @@ object UpdateChecker {
     @Volatile private var activeRelease: UpdateRelease? = null
 
     fun init(context: Context) {
+        if (AppVariant.isDev) return
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val latest = prefs.getString(KEY_LATEST_VERSION, null)
@@ -196,6 +197,7 @@ object UpdateChecker {
     }
 
     fun setFrequency(context: Context, frequency: UpdateCheckFrequency) {
+        if (AppVariant.isDev) return
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_FREQUENCY, frequency.key).apply()
@@ -207,6 +209,7 @@ object UpdateChecker {
 
     /// Manually check for updates (user-triggered) and show the update card.
     fun checkForUpdates(context: Context) {
+        if (AppVariant.isDev) return
         checkForUpdates(context.applicationContext, userInitiated = true)
     }
 
@@ -296,6 +299,7 @@ object UpdateChecker {
     }
 
     fun downloadAndInstall(context: Context) {
+        if (AppVariant.isDev) return
         val appContext = context.applicationContext
         if (busy) return
         val state = _state.value
@@ -458,6 +462,7 @@ object UpdateChecker {
     }
 
     fun openInstallPermissionSettings(context: Context) {
+        if (AppVariant.isDev) return
         val appContext = context.applicationContext
         val intent = Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -477,6 +482,7 @@ object UpdateChecker {
     }
 
     fun onResume(context: Context) {
+        if (AppVariant.isDev) return
         val appContext = context.applicationContext
         val path = pendingApkPath ?: return
         if (!busy) return

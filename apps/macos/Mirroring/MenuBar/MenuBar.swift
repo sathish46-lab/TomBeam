@@ -213,7 +213,7 @@ struct MenuBarMenu: View {
 
             Divider()
 
-            Button("Open Mirroring") {
+            Button("Open \(AppVariant.displayName)") {
                 openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
             }
@@ -224,7 +224,7 @@ struct MenuBarMenu: View {
                 NSApp.activate(ignoringOtherApps: true)
             }
 
-            Button("Show Mirroring Window") {
+            Button("Show \(AppVariant.displayName) Window") {
                 openWindow(id: "mirroring")
                 NSApp.activate(ignoringOtherApps: true)
             }
@@ -237,7 +237,7 @@ struct MenuBarMenu: View {
 
             Divider()
 
-            Button("Quit Mirroring") {
+            Button("Quit \(AppVariant.displayName)") {
                 NSApp.terminate(nil)
             }
         }

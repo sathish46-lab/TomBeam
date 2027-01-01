@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import com.mirroring.android.AppVariant
 import com.mirroring.android.Appearance
 import com.mirroring.android.BuildConfig
 import com.mirroring.android.R
@@ -186,55 +187,57 @@ fun SettingsScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
-            Text(
-                text = stringResource(R.string.settings_updates_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.text,
-            )
-            Spacer(Modifier.height(12.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(Tokens.Radius),
-                color = palette.surface,
-                border = BorderStroke(1.dp, palette.outline),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_update_frequency_title),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = palette.text,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    UpdateCheckFrequency.entries.forEach { option ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
+            if (!AppVariant.isDev) {
+                Spacer(Modifier.height(24.dp))
+                Text(
+                    text = stringResource(R.string.settings_updates_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.text,
+                )
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(Tokens.Radius),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.outline),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_update_frequency_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.text,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        UpdateCheckFrequency.entries.forEach { option ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .selectable(
+                                        selected = updateState.frequency == option,
+                                        role = Role.RadioButton,
+                                        onClick = { UpdateChecker.setFrequency(context, option) },
+                                    )
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
                                     selected = updateState.frequency == option,
-                                    role = Role.RadioButton,
-                                    onClick = { UpdateChecker.setFrequency(context, option) },
+                                    onClick = null,
                                 )
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = updateState.frequency == option,
-                                onClick = null,
-                            )
-                            Text(
-                                text = stringResource(updateFrequencyLabelRes(option)),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = palette.text,
-                            )
+                                Text(
+                                    text = stringResource(updateFrequencyLabelRes(option)),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = palette.text,
+                                )
+                            }
                         }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(updateFrequencyDetailRes(updateState.frequency)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                        )
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(updateFrequencyDetailRes(updateState.frequency)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary,
-                    )
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -289,31 +292,33 @@ fun SettingsScreen(
                             color = palette.text,
                         )
                     }
-                    val latestVersion = updateState.latestVersion
-                    if (updateState.isUpdateAvailable && latestVersion != null) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = stringResource(
-                                R.string.settings_update_available_version,
-                                latestVersion,
-                            ),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = palette.text,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            UpdateChecker.checkForUpdates(context)
-                        },
-                        enabled = !updateState.isChecking,
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (updateState.isChecking) R.string.settings_checking_for_updates
-                                else R.string.settings_check_for_updates
+                    if (!AppVariant.isDev) {
+                        val latestVersion = updateState.latestVersion
+                        if (updateState.isUpdateAvailable && latestVersion != null) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.settings_update_available_version,
+                                    latestVersion,
+                                ),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = palette.text,
                             )
-                        )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                UpdateChecker.checkForUpdates(context)
+                            },
+                            enabled = !updateState.isChecking,
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (updateState.isChecking) R.string.settings_checking_for_updates
+                                    else R.string.settings_check_for_updates
+                                )
+                            )
+                        }
                     }
                 }
             }

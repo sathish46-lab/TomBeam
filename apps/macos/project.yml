@@ -26,6 +26,8 @@ targets:
     platform: macOS
     sources:
       - path: Mirroring
+        excludes:
+          - InfoDev.plist
     dependencies:
       - package: Certificates
         product: X509
@@ -72,6 +74,54 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
 
+  MirroringDev:
+    type: application
+    platform: macOS
+    sources:
+      - path: Mirroring
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: Certificates
+        product: X509
+      - package: ASN1
+        product: SwiftASN1
+      - package: Sparkle
+        product: Sparkle
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mirroring.macos.dev
+        PRODUCT_NAME: Mirroring Dev
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Mirroring/Mirroring.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Mirroring/InfoDev.plist
+        COMBINE_HIDPI_IMAGES: YES
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: MIRRORING_DEV
+    info:
+      path: Mirroring/InfoDev.plist
+      properties:
+        CFBundleDisplayName: Mirroring Dev
+        CFBundleName: Mirroring Dev
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconName: AppIcon
+        LSApplicationCategoryType: public.app-category.utilities
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSPrincipalClass: NSApplication
+        NSHighResolutionCapable: true
+        NSAppleShowAll: true
+        NSLocalNetworkUsageDescription: "Mirroring Dev uses your local network to find and connect to your Android phone. Nothing leaves your Wi-Fi network."
+        NSBonjourServices:
+          - _mirroring-dev._tcp
+          - _mirr-phone-dev._tcp
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+
   MirroringTests:
     type: bundle.unit-test
     platform: macOS
@@ -99,5 +149,13 @@ schemes:
       config: Debug
       targets:
         - MirroringTests
+    archive:
+      config: Release
+  MirroringDev:
+    build:
+      targets:
+        MirroringDev: all
+    run:
+      config: Debug
     archive:
       config: Release

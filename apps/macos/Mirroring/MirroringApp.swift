@@ -1022,7 +1022,7 @@ struct MirroringApp: App {
     }
 
     var body: some Scene {
-        Window("Mirroring", id: "main") {
+        Window("\(AppVariant.displayName)", id: "main") {
             MainWindowView()
                 .background(WindowFramePersistence(key: "MirroringMainWindowFrame"))
                 .background(ReopenHandler())
@@ -1037,7 +1037,7 @@ struct MirroringApp: App {
         .environmentObject(updateChecker)
         .environment(services.sessionHandler)
 
-        Window("Mirroring", id: "mirroring") {
+        Window("\(AppVariant.displayName)", id: "mirroring") {
             MirroringWindowHost()
                 .background(WindowFramePersistence(key: "MirroringVideoWindowFrame"))
         }

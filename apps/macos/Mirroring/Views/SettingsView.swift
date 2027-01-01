@@ -41,11 +41,11 @@ struct SettingsView: View {
     private var clipboardGuidance: String? {
         switch sessionHandler.clipboardStatus {
         case .notConnected:
-            return "Open Mirroring on your phone to reconnect."
+            return "Open \(AppVariant.displayName) on your phone to reconnect."
         case .permissionDenied:
-            return "macOS is blocking clipboard reads for Mirroring. In System Settings, open Privacy & Security → Pasteboard and allow Mirroring."
+            return "macOS is blocking clipboard reads for \(AppVariant.displayName). In System Settings, open Privacy & Security → Pasteboard and allow \(AppVariant.displayName)."
         case .permissionAsk:
-            return "macOS will ask before Mirroring can read the clipboard. Choose Always Allow so clipboard sync can keep working."
+            return "macOS will ask before \(AppVariant.displayName) can read the clipboard. Choose Always Allow so clipboard sync can keep working."
         case .off, .ready:
             return nil
         }
@@ -77,7 +77,7 @@ struct SettingsView: View {
                     Text("Asked when discovery starts")
                         .foregroundStyle(palette.textSecondary)
                 }
-                Text("macOS asks for Screen Recording access when sharing starts, and Local Network access the first time Mirroring looks for a phone.")
+                Text("macOS asks for Screen Recording access when sharing starts, and Local Network access the first time \(AppVariant.displayName) looks for a phone.")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
             }
@@ -100,7 +100,7 @@ struct SettingsView: View {
                         .font(.mirroringCaption)
                         .foregroundStyle(palette.textSecondary)
                 }
-                Text("Both switches start off. Only turn on the direction you need. Sensitive and concealed content is skipped. Keep the Mirroring app open on both devices.")
+                Text("Both switches start off. Only turn on the direction you need. Sensitive and concealed content is skipped. Keep the \(AppVariant.displayName) app open on both devices.")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
             }
@@ -148,33 +148,37 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Updates") {
-                Picker("Check for updates", selection: $updateChecker.frequency) {
-                    ForEach(UpdateCheckFrequency.allCases) { option in
-                        Text(option.title).tag(option)
+            if AppVariant.updatesEnabled {
+                Section("Updates") {
+                    Picker("Check for updates", selection: $updateChecker.frequency) {
+                        ForEach(UpdateCheckFrequency.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
                     }
-                }
-                .pickerStyle(.menu)
+                    .pickerStyle(.menu)
 
-                Text(updateChecker.frequency.detail)
+                    Text(updateChecker.frequency.detail)
+                        .font(.mirroringCaption)
+                        .foregroundStyle(palette.textSecondary)
+
+                    if updateChecker.isUpdateAvailable, let latest = updateChecker.latestVersion {
+                        LabeledContent("Update available", value: latest)
+                    }
+
+                    Button(updateChecker.isChecking ? "Checking…" : "Check for updates") {
+                        updateChecker.checkForUpdates()
+                    }
+                    .buttonStyle(.plain)
                     .font(.mirroringCaption)
-                    .foregroundStyle(palette.textSecondary)
-
-                if updateChecker.isUpdateAvailable, let latest = updateChecker.latestVersion {
-                    LabeledContent("Update available", value: latest)
+                    .disabled(updateChecker.isChecking)
                 }
-
-                Button(updateChecker.isChecking ? "Checking…" : "Check for updates") {
-                    updateChecker.checkForUpdates()
-                }
-                .buttonStyle(.plain)
-                .font(.mirroringCaption)
-                .disabled(updateChecker.isChecking)
             }
 
             Section("About") {
                 LabeledContent("Version", value: "\(appVersion) (\(appBuild))")
-                Text("LAN only. No accounts or cloud. Update checks use GitHub.")
+                Text(AppVariant.updatesEnabled
+                     ? "LAN only. No accounts or cloud. Update checks use GitHub."
+                     : "LAN only. No accounts or cloud. Development build.")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
             }

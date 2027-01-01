@@ -171,7 +171,7 @@ final class UpdateChecker: NSObject, ObservableObject {
     }
 
     var showsUpdateInMenuBar: Bool {
-        isUpdateAvailable && frequency != .silent && frequency != .never
+        AppVariant.updatesEnabled && isUpdateAvailable && frequency != .silent && frequency != .never
     }
 
     private let defaults = UserDefaults.standard
@@ -194,6 +194,7 @@ final class UpdateChecker: NSObject, ObservableObject {
         let savedFrequency = UserDefaults.standard.string(forKey: "updateCheckerFrequency")
         frequency = UpdateCheckFrequency(rawValue: savedFrequency ?? "") ?? .daily
         super.init()
+        guard AppVariant.updatesEnabled else { return }
         if let saved = defaults.string(forKey: latestVersionKey) {
             latestVersion = saved
         }
@@ -205,6 +206,7 @@ final class UpdateChecker: NSObject, ObservableObject {
     }
 
     private func setupUpdater() {
+        guard AppVariant.updatesEnabled else { return }
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             return
         }
@@ -227,6 +229,7 @@ final class UpdateChecker: NSObject, ObservableObject {
     }
 
     private func shouldAutoCheck(now: Date = Date()) -> Bool {
+        guard AppVariant.updatesEnabled else { return false }
         let lastCheck = defaults.double(forKey: lastCheckKey)
         let lastDate = lastCheck > 0 ? Date(timeIntervalSince1970: lastCheck) : nil
         return UpdateSchedule.shouldAutoCheck(
@@ -243,6 +246,7 @@ final class UpdateChecker: NSObject, ObservableObject {
 
     /// Checks quietly and updates the Settings/menu-bar badge without opening a card.
     private func autoCheck() {
+        guard AppVariant.updatesEnabled else { return }
         guard !isChecking, card == nil, pendingChoiceReply == nil else { return }
         guard let updater else {
             logError("UpdateChecker: automatic check skipped; updater unavailable")
@@ -256,6 +260,7 @@ final class UpdateChecker: NSObject, ObservableObject {
 
     /// Manually check for updates (user-triggered) and show the update card.
     func checkForUpdates() {
+        guard AppVariant.updatesEnabled else { return }
         guard !isChecking else {
             focusCard()
             return
@@ -446,7 +451,7 @@ final class UpdateChecker: NSObject, ObservableObject {
     }
 
     private func updateAvailability() {
-        guard let latest = latestVersion else {
+        guard AppVariant.updatesEnabled, let latest = latestVersion else {
             isUpdateAvailable = false
             return
         }
@@ -475,7 +480,7 @@ final class UpdateChecker: NSObject, ObservableObject {
                 backing: .buffered,
                 defer: false
             )
-            panel.title = "Mirroring"
+            panel.title = AppVariant.displayName
             panel.isOpaque = true
             panel.hasShadow = true
             panel.isMovableByWindowBackground = true
@@ -725,7 +730,7 @@ extension UpdateChecker: SPUUserDriver {
                     latestVersion: update.latestVersion,
                     releaseURL: update.releaseURL,
                     title: "Update installed",
-                    message: "Restart Mirroring to use the new version."
+                    message: "Restart \(AppVariant.displayName) to use the new version."
                 )
             )
         }

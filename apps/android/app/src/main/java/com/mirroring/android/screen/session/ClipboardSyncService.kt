@@ -14,6 +14,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.mirroring.android.AppVariant
 import com.mirroring.android.MainActivity
 import com.mirroring.android.R
 
@@ -137,7 +138,7 @@ class ClipboardSyncService : Service() {
 
     companion object {
         private const val TAG = "ClipboardSyncService"
-        private const val PREFS = "com.mirroring.android.prefs"
+        private val PREFS = AppVariant.prefsMain
         private const val CHANNEL_ID = "mirroring_clipboard"
         const val NOTIFICATION_ID = 1002
         const val ACTION_START = "com.mirroring.android.action.START_CLIPBOARD_SYNC"

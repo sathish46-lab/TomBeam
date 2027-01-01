@@ -20,7 +20,7 @@ struct FilePairingPersistence: PairingDevicePersistence {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
         return base
-            .appendingPathComponent("Mirroring", isDirectory: true)
+            .appendingPathComponent(AppVariant.applicationSupportFolder, isDirectory: true)
             .appendingPathComponent("paired-devices.json")
     }
 

@@ -39,7 +39,7 @@ final class TLSServer {
     /// Fixed port the signaling server listens on. A fixed port is required so
     /// `adb reverse tcp:<port> tcp:<port>` can tunnel an Android device over USB
     /// to `127.0.0.1:<port>` on this Mac without needing Wi-Fi discovery first.
-    static let defaultPort: Int = 18080
+    static let defaultPort: Int = AppVariant.tlsPort
 
     private let queue = DispatchQueue(label: "mirroring.tls-server")
     private let pairingLock = NSLock()
@@ -127,7 +127,7 @@ final class TLSServer {
         // Both the documented key and a short alias (DNS-SD discourages TXT keys
         // longer than 9 characters) carry the same value.
         listener.service = NWListener.Service(
-            type: "_mirroring._tcp",
+            type: AppVariant.bonjourServiceType,
             txtRecord: NWTXTRecord([
                 "mac_device_id": macDeviceId,
                 "mac_id": macDeviceId,

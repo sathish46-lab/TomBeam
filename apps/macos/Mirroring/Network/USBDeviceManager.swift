@@ -16,7 +16,7 @@ final class USBDeviceManager: NSObject, ObservableObject {
     /// Port the TLSServer listens on; the adb reverse tunnel targets this port.
     static let tunnelPort: Int = TLSServer.defaultPort
     /// Fixed port for mutual-TLS TCP media over the adb reverse USB tunnel.
-    static let usbMediaPort: Int = 18081
+    static let usbMediaPort: Int = AppVariant.usbMediaPort
 
     /// A USB-attached Android device and its reverse-tunnel state.
     struct USBDevice: Identifiable, Equatable {

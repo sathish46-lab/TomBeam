@@ -13,7 +13,7 @@ enum class Appearance(val key: String) {
 }
 
 object AppearanceStore {
-    private const val PREFS_NAME = "mirroring_prefs"
+    private val PREFS_NAME = AppVariant.prefsAppearance
     private const val KEY_APPEARANCE = "appearance"
 
     fun read(context: Context): Appearance {

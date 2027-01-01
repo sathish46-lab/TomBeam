@@ -111,7 +111,7 @@ struct UpdateCardView: View {
             .frame(maxWidth: .infinity, alignment: .center)
         case .upToDate:
             VStack(spacing: 6) {
-                Text("Mirroring is up to date.")
+                Text("\(AppVariant.displayName) is up to date.")
                     .font(.mirroringBody)
                     .foregroundStyle(palette.text)
                 Text("Current version: \(displayVersion(card.currentVersion))")
@@ -135,14 +135,14 @@ struct UpdateCardView: View {
                 ProgressView()
                     .controlSize(.small)
                     .tint(palette.accent)
-                Text("Mirroring will relaunch when the update is complete.")
+                Text("\(AppVariant.displayName) will relaunch when the update is complete.")
                     .font(.mirroringCaption)
                     .foregroundStyle(palette.textSecondary)
                     .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
         case .installed:
-            Text(card.message ?? "Restart Mirroring to use the new version.")
+            Text(card.message ?? "Restart \(AppVariant.displayName) to use the new version.")
                 .font(.mirroringBody)
                 .foregroundStyle(palette.textSecondary)
                 .multilineTextAlignment(.center)

@@ -7,6 +7,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ext.SdkExtensions
 import android.util.Log
+import com.mirroring.android.AppVariant
 import java.net.ServerSocket
 
 /**
@@ -49,8 +50,8 @@ class PhonePresence(private val context: Context) {
 
         val advertisedPort = socket.localPort
         val info = NsdServiceInfo().apply {
-            serviceName = SERVICE_NAME
-            serviceType = SERVICE_TYPE
+            serviceName = AppVariant.phonePresenceServiceName
+            serviceType = AppVariant.phonePresenceServiceType
             port = advertisedPort
             setAttribute("device_id", deviceId)
         }
@@ -126,7 +127,6 @@ class PhonePresence(private val context: Context) {
 
     companion object {
         private const val TAG = "PhonePresence"
-        const val SERVICE_TYPE = "_mirroring-phone._tcp"
-        private const val SERVICE_NAME = "Mirroring Phone"
+        val SERVICE_TYPE = AppVariant.phonePresenceServiceType
     }
 }

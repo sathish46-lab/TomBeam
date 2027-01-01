@@ -5,12 +5,13 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
+import com.mirroring.android.AppVariant
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.nio.charset.StandardCharsets
 
-private const val SERVICE_NAME = "_mirroring._tcp"
+private val SERVICE_NAME = AppVariant.bonjourServiceType
 private const val DISCOVER_TIMEOUT_MS = 10_000L
 
 data class DiscoveredService(

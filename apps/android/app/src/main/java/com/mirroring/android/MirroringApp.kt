@@ -81,7 +81,7 @@ fun MirroringApp() {
         // Check for updates according to the frequency chosen in Settings.
         UpdateChecker.init(context.applicationContext)
     }
-    val prefs: SharedPreferences = context.getSharedPreferences("com.mirroring.android.prefs", Context.MODE_PRIVATE)
+    val prefs: SharedPreferences = context.getSharedPreferences(AppVariant.prefsMain, Context.MODE_PRIVATE)
     var appearance by remember { mutableStateOf(AppearanceStore.read(context)) }
     var clipboardSendEnabled by remember { mutableStateOf(prefs.getBoolean(ClipboardSender.KEY_SEND_ENABLED, false)) }
     var clipboardReceiveEnabled by remember { mutableStateOf(prefs.getBoolean(ClipboardSender.KEY_RECEIVE_ENABLED, false)) }

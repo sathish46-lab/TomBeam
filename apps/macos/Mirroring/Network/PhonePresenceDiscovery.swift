@@ -13,7 +13,7 @@ import os
 final class PhonePresenceDiscovery: ObservableObject {
     private static let log = OSLog(subsystem: "com.mirroring.macos", category: "PhonePresence")
 
-    static let serviceType = "_mirroring-phone._tcp"
+    static let serviceType = AppVariant.phonePresenceServiceType
     private static let probeInterval: TimeInterval = 2.0
     private static let probeTimeout: TimeInterval = 1.5
     private static let maxMissedProbes = 2

@@ -35,6 +35,7 @@ android {
         // path is enabled on the Pair screen (nypad entry). Manual entry skips
         // certificate pinning — the check code match provides verification.
         buildConfigField("boolean", "MIRRORING_ALLOW_MANUAL_PAIRING", "true")
+        buildConfigField("boolean", "MIRRORING_DEV", "false")
     }
 
     signingConfigs {
@@ -71,6 +72,15 @@ android {
                 signingConfig = signingConfigs.getByName("debug")
             }
         }
+        create("dev") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".dev"
+            isDebuggable = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+            buildConfigField("boolean", "MIRRORING_DEV", "true")
+        }
     }
 
     compileOptions {
@@ -92,13 +102,16 @@ kotlin {
 
 gradle.taskGraph.whenReady {
     if (!hasReleaseSigning) {
-        val releaseTasks = listOf("assembleRelease", "bundleRelease", "packageRelease")
+        val releaseTasks = listOf(
+            "assembleRelease", "bundleRelease", "packageRelease",
+            "assembleDev", "bundleDev", "packageDev",
+        )
         val needsSigning = allTasks.any { task ->
             task.project == appProject && releaseTasks.any { prefix -> task.name.startsWith(prefix) }
         }
         if (needsSigning) {
             throw GradleException(
-                "Release signing requires MIRROR_KEYSTORE, MIRROR_KS_PASS and MIRROR_KEY_ALIAS. " +
+                "Release and dev signing requires MIRROR_KEYSTORE, MIRROR_KS_PASS and MIRROR_KEY_ALIAS. " +
                     "Run ./build.sh or export all three variables.",
             )
         }
